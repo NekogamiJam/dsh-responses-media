@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.npm-cache/
+.npmrc
+.env*
+.test/
+.verify*/
+*.zip
+*.tgz
+*.log
+test/media-*/

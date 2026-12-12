@@ -1,0 +1,159 @@
+name: Test and release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: ${{ github.ref_type == 'tag' && 'release' || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts --no-fund --no-audit
+      - run: npm run check
+      - run: npm test
+
+  pack:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Pack the verified source once
+        run: |
+          set -euo pipefail
+          version=$(node -p 'require("./package.json").version')
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          fi
+          mkdir dist
+          npm pack --ignore-scripts --json --pack-destination dist > "$RUNNER_TEMP/pack.json"
+          node scripts/check-pack.mjs "$RUNNER_TEMP/pack.json"
+          cd dist
+          cp "dsh-responses-media-$version.tgz" dsh-responses-media.tgz
+          sha256sum *.tgz > SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-package
+          path: dist/
+          if-no-files-found: error
+
+  github-release:
+    needs: pack
+    if: github.repository == 'NekogamiJam/dsh-responses-media' && github.event_name != 'pull_request' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-package
+      - name: Verify and publish GitHub assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          tag="$GITHUB_REF_NAME"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null; then
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "$tag" --generate-notes
+          fi
+          for file in *.tgz SHA256SUMS.txt; do
+            expected="sha256:$(sha256sum "$file" | cut -d' ' -f1)"
+            remote=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq ".assets[] | select(.name == \"$file\") | .digest")
+            if [[ -z "$remote" ]]; then
+              gh release upload "$tag" "$file" --repo "$GITHUB_REPOSITORY"
+              remote=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq ".assets[] | select(.name == \"$file\") | .digest")
+            fi
+            [[ "$remote" == "$expected" ]]
+          done
+          if [[ $(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft) == true ]]; then
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" --draft=false
+          fi
+
+  npm:
+    needs: github-release
+    if: vars.NPM_TRUSTED_PUBLISHING == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-package
+      - name: Publish the same tarball via npm Trusted Publishing
+        run: |
+          set -euo pipefail
+          sha256sum --check SHA256SUMS.txt
+          node --input-type=module - <<'NODE'
+          import assert from 'node:assert/strict'
+          import { execFileSync } from 'node:child_process'
+          import { createHash } from 'node:crypto'
+          import { readFileSync } from 'node:fs'
+          import { setTimeout } from 'node:timers/promises'
+          const version = process.env.GITHUB_REF_NAME.slice(1)
+          const file = `./dsh-responses-media-${version}.tgz`
+          const hash = 'sha512-' + createHash('sha512').update(readFileSync(file)).digest('base64')
+          const registry = 'https://registry.npmjs.org/'
+          async function get(selector) {
+            const response = await fetch(`${registry}dsh-responses-media/${selector}?t=${Date.now()}`, {signal: AbortSignal.timeout(15000)})
+            if (response.status === 404) return null
+            assert(response.ok, `Registry HTTP ${response.status}`)
+            return response.json()
+          }
+          const existing = await get(version)
+          if (!existing) {
+            const latest = await get('latest')
+            if (latest && latest.version !== '0.0.0-stage') {
+              assert.match(latest.version, /^\d+\.\d+\.\d+$/)
+              const before = latest.version.split('.').map(Number)
+              const after = version.split('.').map(Number)
+              const diff = before.findIndex((part, i) => part !== after[i])
+              assert(diff >= 0 && before[diff] < after[diff], 'Refusing to downgrade latest')
+            }
+            execFileSync('npm', ['publish', file, '--registry='+registry, '--access=public', '--provenance', '--ignore-scripts'], {stdio:'inherit'})
+          }
+          for (let i = 0; i < 24; i++) {
+            const pkg = await get(version)
+            if (pkg) assert.equal(pkg.dist.integrity, hash)
+            if (pkg?.dist.attestations?.provenance && (await get('latest'))?.version === version) {
+              console.log(`Verified npm ${version}, SHA-512 and provenance`)
+              process.exit(0)
+            }
+            await setTimeout(5000)
+          }
+          throw new Error('Check npm latest and provenance before retrying')
+          NODE

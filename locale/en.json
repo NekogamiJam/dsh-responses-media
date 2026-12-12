@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Responses media input",
+    "description": "In Settings → Models, edit a saved OpenAI Responses provider. Expand a model, select Audio or Video under Input types and save. Both start off. In Standard mode short audio goes directly to your provider. Video includes its soundtrack and requires Image. For video and long audio, the model receives metadata and calls read_media for locally decoded segments. This can use multiple requests. Enabled models can select local media by path anywhere on the device, including outside the workspace. Attachments and @ mentions are optional. Other models cannot see or call the tool. Windows x64. Disabling the plugin stops media injection and removes the tool."
+  }
+}
