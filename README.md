@@ -8,10 +8,10 @@
 
 适用于 **Windows x64** 的 DSH 标准模式，使用 pi-ai 的 HTTP Responses 流式线路。插件通过 npm 安装固定版本的 FFmpeg 和 FFprobe，解码依赖约占 145 MB 磁盘空间。
 
-在 DSH 插件管理器中添加 `dsh-responses-media@0.2.1`，或运行以下命令。
+在 DSH 插件管理器中添加 `dsh-responses-media@0.2.2`，或运行以下命令。
 
 ```sh
-dsh plugin add dsh-responses-media@0.2.1
+dsh plugin add dsh-responses-media@0.2.2
 ```
 
 也可以从 [GitHub Release](https://github.com/NekogamiJam/dsh-responses-media/releases/latest/download/dsh-responses-media.tgz) 下载 `.tgz` 安装包。插件代码采用 [MIT 许可](LICENSE)，解码器依赖及各自的许可证见[依赖清单](README.en-US.md#decoder-packages)。
@@ -35,3 +35,7 @@ dsh plugin add dsh-responses-media@0.2.1
 - 聊天附件按会话可见的文件记录恢复引用，DSH 的附件大小限制适用于上传方式。本机视频按需在原位置解码。选取的图像和音频会发送到当前启用的模型线路。
 - 插件使用模型卡片插槽和局部 React Portal。遇到无法识别的模型行时，可在同一张卡片上单独保存媒体设置。原生提供商保存和媒体选项保存分两步完成，看到“媒体选项未保存”时请重试或重新打开卡片检查草稿。
 - 使用原有 pi-ai 的 HTTP Responses 流式请求。插件在 Host 上包装 `fetch`，通过异步上下文核对会话、路由、模型、地址与请求类型。关闭插件将移除控件及工具并停用包装。PTC 嵌套调用、远程文件后端和 WebSocket 传输未纳入支持范围。
+
+## 相关项目
+
+[dsh-responses-persistent](https://github.com/NekogamiJam/dsh-responses-persistent) 为同类 Responses 模型增加 Persistent 推理档位，让模型在多次工具调用之间查看当前时间和剩余预算。本插件负责音频和视频输入。两者互不依赖，可分别安装。

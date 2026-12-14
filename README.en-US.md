@@ -6,10 +6,10 @@ Send native audio to OpenAI Responses models in DeepSeek Harness. Let the model 
 
 ## Installation
 
-Use DSH Standard mode on **Windows x64**, with pi-ai HTTP Responses streaming. The provider needs `input_audio.audio_url`, and video also needs function calling and `input_image`. Install `dsh-responses-media@0.2.1` from the plugin manager or run the following command.
+Use DSH Standard mode on **Windows x64**, with pi-ai HTTP Responses streaming. The provider needs `input_audio.audio_url`, and video also needs function calling and `input_image`. Install `dsh-responses-media@0.2.2` from the plugin manager or run the following command.
 
 ```sh
-dsh plugin add dsh-responses-media@0.2.1
+dsh plugin add dsh-responses-media@0.2.2
 ```
 
 The [release archive](https://github.com/NekogamiJam/dsh-responses-media/releases/latest/download/dsh-responses-media.tgz) includes the same plugin files as npm. Both installations fetch the pinned FFmpeg and FFprobe dependencies separately, using about 145 MB of disk space.
@@ -23,6 +23,10 @@ An `end_seconds` beyond EOF is clipped to the file duration. The tool reports th
 For example, ask the model to check the last five seconds of a recording. Selected frames and audio are sent to the configured provider. Each read supports up to 64 frames at up to 8 fps and 300 seconds of mono audio. The plugin retains up to 128 local file IDs per active session and route. Reopen a path after a model change or a restart.
 
 The plugin uses the provider card slot, a React portal, and a scoped wrapper around the host fetch function. Local file access follows the DSH host filesystem. Use the native tool executor and a local attachment store. The plugin uses the [MIT license](LICENSE).
+
+## Related project
+
+[Responses Persistent](https://github.com/NekogamiJam/dsh-responses-persistent) adds a Persistent reasoning option so Responses models can track time and the remaining budget between tool calls. Responses Media handles audio and video input. Neither plugin requires the other.
 
 ## Decoder packages
 

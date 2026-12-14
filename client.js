@@ -135,6 +135,25 @@ window.__ModuleLoader__.load({
       const anchor = React.useRef(null)
       const [controls, setControls] = React.useState(null)
       const [message, setMessage] = React.useState('')
+      const [notice, setNotice] = React.useState(null)
+      // Only the acknowledgement of this provider's Apply owns our inline feedback.
+      React.useLayoutEffect(() => {
+        if (!notice) return
+        const list = anchor.current.closest('li')?.parentElement
+        const label = notice.node.firstChild
+        const check = () => {
+          if (list?.previousElementSibling !== notice.node || label !== notice.node.firstChild || label?.textContent !== notice.text) {
+            setNotice(false)
+          }
+        }
+        // Keep React's portal root separate from the host-owned text node.
+        notice.node.append(notice.target)
+        const watcher = new MutationObserver(check)
+        if (list?.parentElement) watcher.observe(list.parentElement, { childList: true })
+        watcher.observe(notice.node, { childList: true, characterData: true, subtree: true })
+        check()
+        return () => { watcher.disconnect(); notice.target.remove() }
+      }, [notice])
       const retry = React.useRef(null)
       const latest = React.useRef(entry)
       latest.current = entry
@@ -208,6 +227,7 @@ window.__ModuleLoader__.load({
             setControls(null)
             if (editor) {
               stopWaiting()
+              setNotice(null)
               setMessage('')
               readSettings(settings, latest.current).then(value => {
                 if (!alive || input !== editor) return
@@ -311,8 +331,10 @@ window.__ModuleLoader__.load({
             stopWaiting()
             const task = waiting
             waiting = undefined
-            if (notice.textContent === native('savedProvider').replace('{provider}', () => label)) void commit(changes, url, task.before)
-            else retain(task)
+            if (notice.textContent === native('savedProvider').replace('{provider}', () => label)) {
+              setNotice({ node: notice, text: notice.textContent, target: notice.ownerDocument.createElement('span') })
+              void commit(changes, url, task.before)
+            } else retain(task)
           })
           pending.observe(list.parentElement, { childList: true })
         }
@@ -335,13 +357,18 @@ window.__ModuleLoader__.load({
         }
       }, [entry.provider, native, settings, t])
 
-      return h('div', { ref: anchor, style: { display: 'contents' } }, controls,
-        message ? h('span', {
-          role: ['saved', 'pending'].includes(message) ? 'status' : 'alert',
-          style: { fontSize: 12, lineHeight: '18px', color: message === 'saved'
-            ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)' },
-        }, t(message), message === 'unsaved' && recovery.get(entry.provider)?.confirmed &&
-          h('button', { type: 'button', onClick: () => retry.current?.() }, t('retry'))) : null)
+      const progress = message === 'saved' || message === 'pending'
+      // null: standalone fallback editor; false: host has dismissed this save.
+      const inline = progress && notice !== null
+      const feedback = inline ? notice && createPortal(h('span', {
+        style: { marginInlineStart: 8, color: message === 'saved' ? 'inherit' : 'var(--dsw-alias-label-secondary)' },
+      }, t(message)), notice.target) : message && h('span', {
+        role: progress ? 'status' : 'alert',
+        style: { fontSize: 12, lineHeight: '18px', color: message === 'saved'
+          ? 'var(--dsw-alias-state-success-primary)' : 'var(--dsw-alias-label-secondary)' },
+      }, t(message), message === 'unsaved' && recovery.get(entry.provider)?.confirmed &&
+        h('button', { type: 'button', onClick: () => retry.current?.() }, t('retry')))
+      return h('div', { ref: anchor, style: { display: 'contents' } }, controls, feedback)
     }
 
     return {
