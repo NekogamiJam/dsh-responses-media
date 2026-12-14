@@ -52,7 +52,13 @@ async function run(tool, args, limit, signal) {
 
 function runProcess(tool, args, limit, signal) {
   signal?.throwIfAborted()
-  const exe = require.resolve(`@${tool}-installer/win32-x64/${tool}.exe`)
+  let exe
+  try {
+    exe = require.resolve(`@${tool}-installer/win32-x64/${tool}.exe`)
+  } catch (cause) {
+    if (cause.code !== 'MODULE_NOT_FOUND') throw cause
+    throw new Error(`Responses Media: ${tool} dependency is unavailable. Restart DSH Desktop after switching plugin sources. If this persists, reinstall dsh-responses-media and its Windows x64 dependencies.`, { cause })
+  }
   return new Promise((accept, reject) => {
     const child = spawn(exe, ['-hide_banner', ...args], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
     const output = []
@@ -193,8 +199,15 @@ function wav(pcm, samples) {
 
 export async function decode(path, meta, args, signal) {
   signal?.throwIfAborted()
-  const { start_seconds: start = 0, end_seconds: end = meta.duration, modalities, fps = 1, max_edge: edge = 1024, crop } = args
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= end || end > meta.duration) throw new Error('Invalid media interval')
+  const { start_seconds: start = 0, end_seconds: requestedEnd = meta.duration, modalities, fps = 1, max_edge: edge = 1024, crop } = args
+  if (!Number.isFinite(start) || start < 0 || start >= meta.duration) {
+    throw new Error(`Invalid start_seconds: ${start}. Choose 0 <= start_seconds < ${meta.duration} (media duration in seconds).`)
+  }
+  if (!Number.isFinite(requestedEnd) || requestedEnd <= start) {
+    throw new Error(`Invalid end_seconds: ${requestedEnd}. Choose a finite end_seconds greater than ${start} or omit it to read to ${meta.duration} seconds.`)
+  }
+  // Apply both audio and frame budgets to the portion that exists on disk.
+  const end = Math.min(requestedEnd, meta.duration)
   if (!Array.isArray(modalities) || !modalities.length || modalities.some(m => !['audio', 'frames'].includes(m))) throw new Error('Invalid modalities')
   const duration = end - start
   const audio = modalities.includes('audio')

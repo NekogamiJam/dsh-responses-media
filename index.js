@@ -26,7 +26,7 @@ function makeTool(execute) {
       path: { type: 'string', description: 'Local absolute or session-relative file path. Use either path or media_id.' },
       media_id: { type: 'string', description: 'ID returned by a metadata query or attachment. Omit when using path.' },
       start_seconds: { type: 'number', description: 'Inclusive start, default 0.' },
-      end_seconds: { type: 'number', description: 'Exclusive end, default duration_seconds.' },
+      end_seconds: { type: 'number', description: 'Exclusive end, defaults to file duration. Values beyond EOF are clipped to the actual duration before applying limits.' },
       modalities: { type: 'array', items: { type: 'string', enum: ['frames', 'audio'] } },
       fps: { type: 'number', description: 'Frames per second (>0 to 8). Default 1.' },
       max_edge: { type: 'integer', description: 'Maximum JPEG edge, default 1024, limit 2048.' },

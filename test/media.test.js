@@ -187,6 +187,50 @@ test('a full 64-frame window has no duplicate final frame and no audio', async (
   assert.deepEqual(frames.map(f => f.time), Array.from({ length: 64 }, (_, i) => i / 8))
 })
 
+test('explicit Astra defaults on short M4A use EOF in receipts and Responses playback', async () => {
+  const path = join(dir, 'short.m4a')
+  generate('-f', 'lavfi', '-i', sine, '-c:a', 'aac', path)
+  const route = { audio: true }
+  const session = new MediaSession(local, 'short', route)
+  const args = { path, media_id: '', start_seconds: 0, end_seconds: 300, modalities: ['audio'],
+    fps: 1, max_edge: 1024, crop: { height: 1, width: 1, x: 0, y: 0 } }
+  const info = JSON.parse(await session.execute({ ...args, modalities: [] }, signal))
+  const result = await session.execute(args, signal)
+  const receipt = JSON.parse(result)
+  assert.equal(receipt.end, info.duration_seconds)
+  assert.equal(receipt.start, 0)
+  assert.equal(receipt.audio, true)
+  assert.deepEqual(receipt.frames, [])
+  session.releaseClips()
+  const messages = [human('listen'),
+    { role: 'assistant', content: [{ type: 'tool-call', name: 'read_media', id: 'm4a', arguments: JSON.stringify(args) }] },
+    { role: 'tool', toolCallId: 'm4a', content: [{ type: 'text', text: result }] }]
+  const state = await session.prepare({ messages }, route, signal)
+  const output = await augment({ input: [{ type: 'function_call_output', call_id: 'm4a', output: result }] }, state)
+  const parts = output.input[1].content
+  assert.equal(parts[1].text, `Audio 0–${receipt.end}s`)
+  assert.equal(parts[2].type, 'input_audio')
+  const wav = Buffer.from(parts[2].audio_url.split(',')[1], 'base64')
+  assert.equal(wav.length, 44 + 2 * Math.round(receipt.end * 24000))
+  assert.ok(wav.subarray(44).some(Boolean))
+  const byId = await session.execute({ path: '', media_id: receipt.media_id, modalities: ['audio'] }, signal)
+  assert.deepEqual(JSON.parse(byId), receipt)
+})
+
+test('clip to EOF before checking frame and audio budgets; reject invalid intervals', async () => {
+  const meta = await probe(movie)
+  const clip = await decode(movie, meta, { start_seconds: 1, end_seconds: 900, modalities: ['frames', 'audio'] })
+  assert.equal(clip.end, meta.duration)
+  assert.deepEqual(clip.frames.map(f => f.time), [1, 2, 3])
+  for (const start_seconds of [-1, 4, 10, NaN]) {
+    await assert.rejects(decode(movie, meta, { start_seconds, end_seconds: 300, modalities: ['audio'] }), /start_seconds.*< 4/)
+  }
+  for (const end_seconds of [0, 1, NaN, Infinity]) {
+    await assert.rejects(decode(movie, meta, { start_seconds: 1, end_seconds, modalities: ['audio'] }), /Invalid end_seconds/)
+  }
+  await assert.rejects(decode(movie, { ...meta, duration: 301 }, { end_seconds: 900, modalities: ['audio'] }), /300 seconds/)
+})
+
 test('WAV input becomes a finite 24 kHz mono PCM WAV', async () => {
   const meta = await probe(wave)
   assert.deepEqual(meta, { kind: 'audio', width: 0, height: 0, fps: 0, duration: 2, hasAudio: true, mime: 'audio/wav' })

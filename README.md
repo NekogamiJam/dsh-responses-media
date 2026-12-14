@@ -8,10 +8,10 @@
 
 适用于 **Windows x64** 的 DSH 标准模式，使用 pi-ai 的 HTTP Responses 流式线路。插件通过 npm 安装固定版本的 FFmpeg 和 FFprobe，解码依赖约占 145 MB 磁盘空间。
 
-在 DSH 插件管理器中添加 `dsh-responses-media@0.2.0`，或运行以下命令。
+在 DSH 插件管理器中添加 `dsh-responses-media@0.2.1`，或运行以下命令。
 
 ```sh
-dsh plugin add dsh-responses-media@0.2.0
+dsh plugin add dsh-responses-media@0.2.1
 ```
 
 也可以从 [GitHub Release](https://github.com/NekogamiJam/dsh-responses-media/releases/latest/download/dsh-responses-media.tgz) 下载 `.tgz` 安装包。插件代码采用 [MIT 许可](LICENSE)，解码器依赖及各自的许可证见[依赖清单](README.en-US.md#decoder-packages)。
@@ -23,6 +23,8 @@ dsh plugin add dsh-responses-media@0.2.0
 在标准模式下，只要当前模型启用了音频或视频，`read_media` 就会出现在工具列表里。可以直接问“用刚才找到的录像，听一下最后五秒”。模型可以通过现有文件工具定位文件，再把本机绝对路径或相对当前会话工作目录的路径交给 `read_media`。可以选择工作区外的本机文件。切到未启用的模型后，工具从该模型的工具列表中移除，旧调用会报错。
 
 只传 `path` 会返回媒体 ID、时长、尺寸、帧率和音轨信息。指定 `modalities` 可直接选段，例如 `{"path":"clips/demo.mp4","start_seconds":1,"end_seconds":4,"modalities":["frames","audio"]}`。可用同一会话中取得的 `media_id` 代替路径。在同一模型下，工具按路径打开的最近 128 个媒体 ID 可用于后续追问。切换模型、文件变化或重启后可重新使用路径。工具按实际媒体流判断音频和视频开关。音频开关控制独立音频，视频开关包含视频原声。
+
+`end_seconds` 超过文件时长时，工具读到文件末尾，返回实际起止时间。起点必须在文件内，结束时间必须晚于起点。按实际区间检查 300 秒音频和 64 帧上限。纯音频读取忽略画面参数，空字符串路径或 ID 视为未提供。
 
 聊天附件和 `@` 引用仍支持自动识别。含空格的路径可写作 `@"C:\Media\录屏 1.mp4"`。使用模型工具直接读取时，路径参数传文件名本身。仅支持本机文件。
 

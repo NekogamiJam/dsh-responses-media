@@ -1,6 +1,6 @@
 {
   "name": "dsh-responses-media",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Send audio and read video segments on demand with OpenAI Responses in DeepSeek Harness",
   "type": "module",
   "engines": {
