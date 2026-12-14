@@ -18,16 +18,19 @@ export function pathReference(path) {
   return { name: basename(path), path }
 }
 
-export function* references(message) {
+export function* references(message, locate) {
   if (message?.role !== 'user' || message.source?.kind !== 'user') return
   const seen = new Set()
   for (const block of message.content) {
     if (block.type !== 'text') continue
-    for (const [token, quoted, bare] of block.text.matchAll(tokens)) {
+    for (const match of block.text.matchAll(tokens)) {
+      const [token, quoted, bare] = match
       const path = quoted ?? bare?.replace(/[.!]+$/, '')
       if (!validPath(path) || seen.has(token)) continue
       seen.add(token)
-      yield { token: quoted ? token : '@' + path, path, name: basename(path) }
+      const ref = { token: quoted ? token : '@' + path, path, name: basename(path) }
+      locate?.(ref.token, block, match.index)
+      yield ref
     }
   }
 }

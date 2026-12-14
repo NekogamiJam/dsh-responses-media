@@ -6,10 +6,10 @@ Send native audio to OpenAI Responses models in DeepSeek Harness. Let the model 
 
 ## Installation
 
-Use DSH Standard mode on **Windows x64**, with pi-ai HTTP Responses streaming. The provider needs `input_audio.audio_url`, and video also needs function calling and `input_image`. Install `dsh-responses-media@0.2.2` from the plugin manager or run the following command.
+Use DSH Standard mode on **Windows x64**, with pi-ai HTTP Responses streaming. The provider needs `input_audio.audio_url`, and video also needs function calling and `input_image`. Install `dsh-responses-media@0.3.0` from the plugin manager or run the following command.
 
 ```sh
-dsh plugin add dsh-responses-media@0.2.2
+dsh plugin add dsh-responses-media@0.3.0
 ```
 
 The [release archive](https://github.com/NekogamiJam/dsh-responses-media/releases/latest/download/dsh-responses-media.tgz) includes the same plugin files as npm. Both installations fetch the pinned FFmpeg and FFprobe dependencies separately, using about 145 MB of disk space.
@@ -23,6 +23,17 @@ An `end_seconds` beyond EOF is clipped to the file duration. The tool reports th
 For example, ask the model to check the last five seconds of a recording. Selected frames and audio are sent to the configured provider. Each read supports up to 64 frames at up to 8 fps and 300 seconds of mono audio. The plugin retains up to 128 local file IDs per active session and route. Reopen a path after a model change or a restart.
 
 The plugin uses the provider card slot, a React portal, and a scoped wrapper around the host fetch function. Local file access follows the DSH host filesystem. Use the native tool executor and a local attachment store. The plugin uses the [MIT license](LICENSE).
+
+## Bounded replay (0.3.0)
+
+On follow-ups, previously sent uploads and `read_media` selections can be **sent again** at their original positions in the same session and model route. This can improve prompt prefix stability, not guarantee cache hits. Network transfer, context and billing still apply.
+
+- Only confirmed HTTP and stream successes qualify. Replay reuses bytes in memory, not a fresh decode. Tool calls, receipts and file identities must still match. Local path selections are checked for changes. Uploaded files remain subject to normal verification.
+- Explicit `@` mentions use the same bounded replay policy as uploads. Previously sent audio, video metadata and selected clips may be resent in place. Historical mentions only check the file fingerprint and reuse confirmed snapshots. They do not reopen files for content or authorize new reads through stale IDs. Mention the file again or supply its path for new selections or after a change or eviction.
+- Replay payload limits: 8 MiB, 32 groups and 32 frames per session, 64 MiB globally, 15 minutes idle. These are not total process memory or cumulative transfer limits. Temporary decode buffers are separate and released on idle. No replay data is persisted by this plugin.
+- New selections take priority. Evicted history is not silently re-decoded. Pruning, file changes, route or permission changes, disposal and restart can invalidate replay. Branches do not inherit snapshots.
+
+Tested offline with DSH `0.3.0-rc.1` and `0.3.0-rc.2` host SDKs and pi-ai adapters.
 
 ## Related project
 

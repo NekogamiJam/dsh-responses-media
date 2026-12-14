@@ -1,6 +1,6 @@
 {
   "name": "dsh-responses-media",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Send audio and read video segments on demand with OpenAI Responses in DeepSeek Harness",
   "type": "module",
   "engines": {
@@ -34,6 +34,7 @@
     "attachments.js",
     "references.js",
     "media.js",
+    "replay.js",
     "transport.js",
     "cordis.patch.yml",
     "icon.svg",
@@ -45,7 +46,7 @@
   ],
   "scripts": {
     "test": "node --test test/*.test.js",
-    "check": "node --check index.js && node --check client.js && node --check attachments.js && node --check references.js && node --check media.js && node --check transport.js"
+    "check": "node --check index.js && node --check client.js && node --check attachments.js && node --check references.js && node --check media.js && node --check replay.js && node --check transport.js"
   },
   "dependencies": {
     "@ffmpeg-installer/win32-x64": "4.1.0",

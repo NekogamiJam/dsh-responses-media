@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { stat } from 'node:fs/promises'
-import { decode, probe } from './media.js'
+import { ReplayLedger } from './replay.js'
+import { decode, decodePlan, probe } from './media.js'
 import { references, resolveReference, checkReference, readAudio, pathReference } from './references.js'
 
 export const sha = value => createHash('sha256').update(value).digest('hex')
@@ -46,12 +47,26 @@ function describe(item) {
   return { media_id: item.id, name: item.ref.name, kind, duration_seconds: duration, width, height, fps, has_audio: hasAudio }
 }
 
+function fileKey(msg, position, handle, item) {
+  return msg.id == null ? undefined : sha(JSON.stringify(['file', msg.id, position, handle, item.id, item.signature]))
+}
+
+function mentionKey(msg, token) {
+  return msg.id == null ? undefined : sha(JSON.stringify(['mention', msg.id, token]))
+}
+
 // Only a matching model call and its successful DSH result can authorize replay.
-function selections(messages, items) {
+function selections(messages, items, lastUser, ledger, visible, liveIds, snapshots = new Map()) {
+  const origins = new Map()
   const calls = new Map()
   const results = new Map()
-  for (const msg of messages) {
-    if (isUser(msg)) results.clear()
+  let owner = -1
+  for (const [index, msg] of messages.entries()) {
+    if (isUser(msg)) {
+      owner = index
+      for (const block of msg.content) if (block.type === 'file') origins.set(block.attachment.attachmentId, msg.id)
+      calls.clear()
+    }
     if (msg.role === 'assistant') {
       for (const block of msg.content) {
         if (block.type === 'tool-call' && block.name === 'read_media') calls.set(block.id, block)
@@ -62,10 +77,19 @@ function selections(messages, items) {
     try {
       const receipt = JSON.parse(result)
       const args = JSON.parse(calls.get(msg.toolCallId).arguments)
-      const item = items.get(receipt.media_id)
+      const historical = owner !== lastUser || owner < 0
+      let item = items.get(receipt.media_id)
+      if (historical && (!item || item.ref.token)) item = snapshots.get(messages[owner]?.id)?.get(receipt.media_id)
       if (args.path ? item?.ref.requestedPath !== args.path : args.media_id !== receipt.media_id) continue
+      if (item?.ref.attachmentId && !origins.has(item.ref.attachmentId)) continue
+      if (item && ['metadata', 'decoded'].includes(receipt.status)) liveIds?.add(item.id)
       if (item && receipt.media_id === item.id && receipt.status === 'decoded') {
-        results.set(msg.toolCallId, { item, args, result })
+        const source = messages[owner]?.id
+        const parent = item.ref.token && owner >= 0 ? mentionKey(messages[owner], item.ref.token) : undefined
+        const key = source != null ? sha(JSON.stringify(['tool', source, msg.toolCallId,
+          calls.get(msg.toolCallId).arguments, result, item.signature, origins.get(item.ref.attachmentId), parent])) : undefined
+        if (key) visible.add(key)
+        if (!historical || ledger.records.has(key)) results.set(msg.toolCallId, { item, args, result, key, historical, parent })
       }
     } catch { /* The result was pruned or replaced by DSH policy. */ }
   }
@@ -76,6 +100,14 @@ export class MediaSession {
   constructor(ctx, sessionId, route) {
     this.route = route
     this.controller = new AbortController()
+    this.ledger = new ReplayLedger()
+    this.controller.signal.addEventListener('abort', () => {
+      this.ledger.clear()
+      this.releaseClips()
+      this.paths.clear()
+      this.items.clear()
+      this.checked.clear()
+    }, { once: true })
     this.paths = new Map()
     this.ctx = ctx
     this.sessionId = sessionId
@@ -127,10 +159,18 @@ export class MediaSession {
   async prepare(options, route, signal) {
     const items = new Map(this.paths)
     const handles = new Map()
+    const occurrences = new Map()
+    const visible = new Set()
+    const register = (handle, entry) => {
+      handles.set(handle, entry)
+      if (!occurrences.has(handle)) occurrences.set(handle, [])
+      occurrences.get(handle).push(entry)
+      if (entry.key) visible.add(entry.key)
+    }
     const lastUser = options.messages.findLastIndex(isUser)
     for (const [index, msg] of options.messages.entries()) {
       if (!isUser(msg)) continue
-      for (const block of msg.content) {
+      for (const [position, block] of msg.content.entries()) {
         if (block.type !== 'file' || !candidate(block.attachment, route)) continue
         const ref = block.attachment
         const handle = this.ctx.llm.fileRequestText(ref)
@@ -139,41 +179,108 @@ export class MediaSession {
           item = await this.inspect(ref, signal)
         } catch {
           signal.throwIfAborted()
-          handles.set(handle, { error: `Cannot verify or decode ${JSON.stringify(ref.name)}. Check the file or attach it again.` })
+          register(handle, { error: `Cannot verify or decode ${JSON.stringify(ref.name)}. Check the file or attach it again.` })
           continue
         }
         if (!route[item.meta.kind]) continue
         items.set(item.id, item)
-        handles.set(handle, { item, current: index === lastUser })
+        const key = fileKey(msg, position, handle, item)
+        register(handle, { item, current: index === lastUser, key })
       }
     }
-    for (const mention of references(options.messages[lastUser])) {
-      if (!candidate(mention, route)) continue
-      try {
-        const item = await this.inspectLocal(mention, signal)
-        if (!route[item.meta.kind]) continue
-        items.set(item.id, item)
-        handles.set(mention.token, { item, current: true })
-      } catch {
-        signal.throwIfAborted()
-        handles.set(mention.token, { error: `Cannot open local media ${JSON.stringify(mention.name)}. Check its path or attach the file.` })
+    const snapshots = new Map()
+    const mentions = new Map()
+    for (const [index, msg] of options.messages.entries()) {
+      if (!isUser(msg)) continue
+      for (const mention of references(msg)) {
+        if (!candidate(mention, route)) continue
+        const { token } = mention
+        const key = mentionKey(msg, token)
+        const current = index === lastUser
+        const entry = { key, current }
+        // Keep empty slots so a later occurrence cannot take over an old message.
+        if (!mentions.has(token)) mentions.set(token, [])
+        mentions.get(token).push(entry)
+        try {
+          if (current) {
+            entry.item = await this.inspectLocal(mention, signal)
+            if (!route[entry.item.meta.kind]) { delete entry.item; continue }
+            items.set(entry.item.id, entry.item)
+          } else {
+            const record = this.ledger.records.get(key)
+            if (!record?.mention || !route[record.mention.meta.kind] || Date.now() >= this.ledger.expires) continue
+            await checkReference(record.mention.ref)
+            entry.item = record.mention
+            if (!snapshots.has(msg.id)) snapshots.set(msg.id, new Map())
+            snapshots.get(msg.id).set(entry.item.id, entry.item)
+          }
+          if (key) visible.add(key)
+        } catch {
+          signal.throwIfAborted()
+          if (!current) continue
+          entry.error = `Cannot open local media ${JSON.stringify(mention.name)}. Check its path or attach the file.`
+        }
+        handles.set(token, entry)
       }
     }
-    if (route.video && [...handles.values()].some(entry => entry.item?.meta.kind === 'video')) {
+    if (route.video && ([...items.values()].some(item => item.meta.kind === 'video') ||
+        [...handles.values()].some(entry => entry.item?.meta.kind === 'video'))) {
       const model = await this.ctx.llm.resolveModelInfo(route.provider, route.model, signal)
       if (!model.inputModalities?.includes('image')) {
+        for (const item of items.values()) if (item.meta.kind === 'video') items.delete(item.id)
+        for (const group of snapshots.values()) for (const item of group.values()) {
+          if (item.meta.kind === 'video') group.delete(item.id)
+        }
+        for (const entries of mentions.values()) for (const entry of entries) {
+          if (entry.item?.meta.kind !== 'video') continue
+          visible.delete(entry.key)
+          delete entry.item
+          entry.error = 'Responses Media: enable Image input for video'
+        }
         for (const [handle, entry] of handles) {
           if (entry.item?.meta.kind !== 'video') continue
-          items.delete(entry.item.id)
+          occurrences.delete(handle)
           handles.set(handle, { error: 'Responses Media: enable Image input for video' })
         }
       }
     }
     this.items = items
     this.route = route
-    const results = selections(options.messages, items)
-    if (!results.size) this.releaseClips()
-    return { handles, results, signal, route, session: this }
+    const results = selections(options.messages, items, lastUser, this.ledger, visible, undefined, snapshots)
+    const generation = this.ledger.begin(visible)
+    if (![...results.values()].some(r => !r.historical)) this.releaseClips()
+    return { handles, occurrences, mentions, results, signal, route, session: this, generation }
+  }
+
+  reconcile(messages) {
+    // A replace can remove one receipt without affecting other turns. Do not
+    // scan paths, probe files or restore anything based on a summary.
+    const ids = new Set()
+    const visible = new Set()
+    const snapshots = new Map()
+    for (const msg of messages) {
+      if (!isUser(msg)) continue
+      for (const { token } of references(msg)) {
+        const key = mentionKey(msg, token)
+        const item = this.ledger.records.get(key)?.mention
+        if (!item) continue
+        visible.add(key)
+        if (!snapshots.has(msg.id)) snapshots.set(msg.id, new Map())
+        snapshots.get(msg.id).set(item.id, item)
+      }
+      msg.content.forEach((block, position) => {
+        if (block.type !== 'file') return
+        const item = this.checked.get(block.attachment.attachmentId)
+        if (item) visible.add(fileKey(msg, position, this.ctx.llm.fileRequestText(block.attachment), item))
+      })
+    }
+    selections(messages, this.items, messages.findLastIndex(isUser), this.ledger, visible, ids, snapshots)
+    for (const id of this.paths.keys()) if (!ids.has(id)) {
+      this.paths.delete(id)
+      this.items.delete(id)
+    }
+    this.ledger.begin(visible)
+    this.releaseClips()
   }
 
   releaseClips() {
@@ -183,7 +290,7 @@ export class MediaSession {
 
   async clip(item, args, signal) {
     if (item.ref.signature) await checkReference(item.ref)
-    const key = JSON.stringify([item.id, args])
+    const key = JSON.stringify([item.id, decodePlan(item.meta, args)])
     const cached = this.clips.get(key)
     if (cached) return cached
     if (!item.ref.signature && await this.inspect(item.ref, signal) !== item) throw new Error('Attachment changed. Retry the request.')
@@ -252,38 +359,107 @@ export async function augment(body, state) {
   let audioSize = 0
   let total = 0
   let frames = 0
-  // Reserve space for the latest selections first, keeping tool outputs in order.
-  for (const [callId, { item, args, result }] of [...results].reverse()) {
+  const deferred = []
+  const sent = state.sentBlocks = new Map()
+  const records = session.ledger?.records
+  // Current requests take priority. Historical reads never invoke FFmpeg.
+  for (const [callId, { item, args, result, key, historical, parent }] of [...results].reverse()) {
     // pi-ai serializes call|item differently for named OpenAI and custom routes.
     const aliases = [callId, callId.split('|')[0], callId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64).replace(/_+$/, '')]
-    const output = body.input.find(part => part.type === 'function_call_output' && aliases.includes(part.call_id) && !inserted.has(part))
-    if (!output) continue
+    const outputs = body.input.filter(part => part.type === 'function_call_output' && aliases.includes(part.call_id))
+    const [output] = outputs
+    if (outputs.length !== 1 || inserted.has(output)) continue
+    const wireCalls = body.input.filter(part => part.type === 'function_call' && aliases.includes(part.call_id))
+    const call = wireCalls[0]
+    const paired = wireCalls.length === 1 && call.name === 'read_media' && body.input.indexOf(call) < body.input.indexOf(output)
+    if (historical && !paired) continue
     const visible = typeof output.output === 'string' ? output.output : output.output?.find(b => b.type === 'input_text')?.text
     if (visible !== result) continue
-    const clip = await session.clip(item, args, signal)
-    const soundSize = clip.audio?.length ?? 0
-    if (audioSize + soundSize > maxAudio || total + clip.size > maxMedia || frames + clip.frames.length > 128) {
-      inserted.set(output, [text(`Call ${callId} omitted for request size. Read a smaller segment if needed.`)])
+    const index = body.input.indexOf(output)
+    let last = index
+    while (body.input[last + 1]?.type === 'function_call_output') last++
+    const anchor = sha(JSON.stringify([call?.call_id, call?.arguments, output.call_id, body.input[last].call_id]))
+    function insert(clip, record) {
+      const soundSize = clip.audio?.length ?? 0
+      if (audioSize + soundSize > maxAudio || total + clip.size > maxMedia || frames + clip.frames.length > 128) {
+        inserted.set(output, [text(`Call ${callId} omitted for request size. Read a smaller segment if needed.`)])
+        return
+      }
+      total += clip.size
+      audioSize += soundSize
+      frames += clip.frames.length
+      const parts = [text(`read_media ${callId}, ${item.id}, ${clip.start}–${clip.end} seconds`)]
+      for (const frame of clip.frames) {
+        parts.push(text(`${item.id} @ ${frame.time}s`), { type: 'input_image', image_url: `data:image/jpeg;base64,${frame.bytes.toString('base64')}`, detail: 'auto' })
+      }
+      if (clip.audio) parts.push(text(`Audio ${clip.start}–${clip.end}s`), audio('audio/wav', clip.audio))
+      inserted.set(output, parts)
+      if (key && paired) sent.set(key, record ?? { clip, anchor, parent })
+    }
+    if (!historical) {
+      insert(await session.clip(item, args, signal))
       continue
     }
-    total += clip.size
-    audioSize += soundSize
-    frames += clip.frames.length
-    const parts = [text(`read_media ${callId}, ${item.id}, ${clip.start}–${clip.end} seconds`)]
-    for (const frame of clip.frames) {
-      parts.push(text(`${item.id} @ ${frame.time}s`), { type: 'input_image', image_url: `data:image/jpeg;base64,${frame.bytes.toString('base64')}`, detail: 'auto' })
-    }
-    if (clip.audio) parts.push(text(`Audio ${clip.start}–${clip.end}s`), audio('audio/wav', clip.audio))
-    inserted.set(output, parts)
+    inserted.set(output, [])
+    deferred.unshift(async () => {
+      const record = records?.get(key)
+      if (!record || record.anchor !== anchor || (parent && !sent.has(parent))) return
+      if (item.ref.signature) {
+        try { await checkReference(item.ref) } catch { return }
+      }
+      insert(record.clip, record)
+    })
   }
   // rc.5 flattens adjacent text blocks including file handles. rc.1 keeps
   // them distinct. Split only exact handles already verified by the session.
-  const orderedHandles = [...handles.keys()].sort((a, b) => b.length - a.length)
+  const bound = new Map()
+  const projected = new Map()
+  const locations = new Map()
+  if (state.mentions?.size) for (const msg of body.input) {
+    if (msg.role !== 'user') continue
+    const original = typeof msg.content === 'string' ? [text(msg.content)] : msg.content
+    if (!Array.isArray(original)) continue
+    projected.set(msg, original)
+    const content = original.map(b => b.type === 'input_text' ? { type: 'text', text: b.text, original: b } : b)
+    const locate = (token, block, offset) => {
+      if (!state.mentions.has(token)) return
+      if (!locations.has(token)) locations.set(token, [])
+      locations.get(token).push({ block: block.original, offset })
+    }
+    Array.from(references({ role: 'user', source: { kind: 'user' }, content }, locate))
+  }
+  const splits = new Map()
+  for (const [token, points] of locations) {
+    const entries = state.mentions.get(token)
+    if (points.length !== entries.length) continue // ambiguous projection; never guess
+    points.forEach(({ block, offset }, i) => {
+      const entry = entries[i]
+      if (!entry.item && !entry.error) return
+      if (!entry.current && !records?.has(entry.key)) return
+      if (!splits.has(block)) splits.set(block, [])
+      splits.get(block).push({ offset, token, entry })
+    })
+  }
+  const orderedHandles = [...handles.keys()].filter(h => !state.mentions?.has(h)).sort((a, b) => b.length - a.length)
   const messages = !handles.size ? body.input : body.input.map(message => {
     if (message.role !== 'user' || !(Array.isArray(message.content) || typeof message.content === 'string')) return message
-    const original = typeof message.content === 'string' ? [text(message.content)] : message.content
+    const original = projected.get(message) ?? (typeof message.content === 'string' ? [text(message.content)] : message.content)
+    if (!orderedHandles.length && !original.some(b => splits.has(b))) return message
     const content = original.flatMap(block => {
-      if (block.type !== 'input_text' || handles.has(block.text)) return [block]
+      if (!splits.has(block)) return [block]
+      let start = 0
+      const parts = []
+      for (const { offset, token, entry } of splits.get(block).sort((a, b) => a.offset - b.offset)) {
+        if (offset > start) parts.push(text(block.text.slice(start, offset)))
+        const part = text(token)
+        bound.set(part, entry)
+        parts.push(part)
+        start = offset + token.length
+      }
+      if (start < block.text.length) parts.push(text(block.text.slice(start)))
+      return parts
+    }).flatMap(block => {
+      if (block.type !== 'input_text' || bound.has(block) || handles.has(block.text)) return [block]
       let pieces = [block.text]
       for (const handle of orderedHandles) {
         if (!block.text.includes(handle)) continue
@@ -294,12 +470,19 @@ export async function augment(body, state) {
     })
     return { ...message, content }
   })
+  for (const [handle, entries] of state.occurrences ?? []) {
+    const matches = messages.flatMap(m => m.role === 'user' && Array.isArray(m.content)
+      ? m.content.filter(b => b.type === 'input_text' && b.text === handle) : [])
+    if (matches.length === entries.length) matches.forEach((part, i) => bound.set(part, entries[i]))
+    else for (const part of matches) bound.set(part, { error: 'Ambiguous attachment. Attach it again.' })
+  }
   const seen = new Set()
   for (const message of [...messages].reverse()) {
     if (message.role !== 'user' || !Array.isArray(message.content)) continue
     for (const part of [...message.content].reverse()) {
       if (part.type !== 'input_text') continue
-      const entry = handles.get(part.text)
+      if (state.mentions?.has(part.text) && !bound.has(part)) continue
+      const entry = bound.get(part) ?? handles.get(part.text)
       if (!entry) continue
       if (entry.error) { replacements.set(part, [text(entry.error)]); continue }
       const { item, current } = entry
@@ -313,13 +496,31 @@ export async function augment(body, state) {
         audioSize += bytes.length
         total += bytes.length
         replacements.set(part, [text(label), audio(meta.mime, bytes)])
+        if (entry.key) sent.set(entry.key, { label, mention: ref.token ? item : undefined, clip: { audio: bytes, size: bytes.length, frames: [] } })
       } else {
         replacements.set(part, [text(`${label}\nUse read_media to inspect specific time ranges of this attachment.`)])
+        if (current && ref.token && entry.key) sent.set(entry.key, { label, mention: item, clip: { size: 0, frames: [] } })
+        if (!current && entry.key) deferred.unshift(() => {
+          const record = records?.get(entry.key)
+          if (!record || record.label !== label) return
+          if (!record.clip.audio) {
+            sent.set(entry.key, record)
+            return
+          }
+          if (audioSize + ref.bytes > maxAudio || total + ref.bytes > maxMedia) return
+          total += ref.bytes
+          audioSize += ref.bytes
+          replacements.set(part, [text(label), audio(meta.mime, record.clip.audio)])
+          sent.set(entry.key, record)
+        })
       }
       seen.add(item.id)
     }
   }
-  if (handles.size && !replacements.size) throw new Error('DSH media attachment mapping failed')
+  for (const replay of deferred) await replay()
+  if (handles.size && !replacements.size && [...handles.values()].some(entry => entry.current !== false)) {
+    throw new Error('DSH media attachment mapping failed')
+  }
   const input = []
   const pending = []
   for (const [i, part] of messages.entries()) {

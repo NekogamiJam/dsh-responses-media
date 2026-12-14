@@ -11,7 +11,7 @@ assert.equal(manifest.publishConfig.access, 'public')
 assert.equal(pack.filename, `${manifest.name}-${manifest.version}.tgz`)
 const expected = [
   'LICENSE', 'README.md', 'README.en-US.md', 'TESTING.zh-CN.md', 'package.json',
-  'attachments.js', 'client.js', 'index.js', 'media.js', 'references.js', 'transport.js',
+  'attachments.js', 'client.js', 'index.js', 'media.js', 'replay.js', 'references.js', 'transport.js',
   'cordis.patch.yml', 'icon.svg', 'locale/en.json', 'locale/zh.json',
 ]
 assert.deepEqual(pack.files.map(file => file.path).sort(), expected.sort())

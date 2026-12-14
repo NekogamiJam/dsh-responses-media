@@ -116,6 +116,10 @@ export function apply(ctx, config) {
     ctx.tools.register(tool, { when: ({ agent, modelSelection }) => !!agent && !!enabledRoute(modelSelection) })
   }
   ctx.on('session/event', (session, event) => {
+    if (event.surfaceOp && event.surfaceOp !== 'append') {
+      const media = sessions.get(session.id)
+      if (media) media.reconcile(session.deriveMessages())
+    }
     if (event.type === 'model/selection' || event.type === 'request/header' || event.type === 'agent-preset/selected'
       || (event.surfaceOp && event.surfaceOp !== 'append')) refresh(ctx.agents.get(session.id))
   }, { global: true })
@@ -129,7 +133,7 @@ export function apply(ctx, config) {
   ctx.effect(() => ctx.settings.configure({ auto: false }), 'Use model card for media settings')
   ctx.effect(() => () => {
     stopped.abort()
-    sessions.clear()
+    for (const id of sessions.keys()) forget(id)
   }, 'Release media sessions')
 
   installTransport(ctx, options => {

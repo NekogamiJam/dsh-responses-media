@@ -22,7 +22,14 @@ function provide(key, value) {
   ctx.set(key, value)
 }
 provide('agents', { list: () => [agent], get: id => id === agent.id ? agent : undefined })
-provide('llm', { listConfigurableProviders: () => [{ provider: route.provider, settingsNs: 'mock', settingsPath: [] }] })
+const llm = sdk('dsh-llm')
+const directory = [{ provider: route.provider, displayName: 'Demo', settingsNs: 'mock', settingsPath: [] }]
+if (newer) {
+  new llm.default(ctx)
+  ctx.llm.registerConfigurableProviders(directory)
+} else {
+  provide('llm', { listConfigurableProviders: () => directory })
+}
 provide('settings', { configure: () => () => {}, describe: () => [{ ns: 'mock', value: profile }] })
 apply(ctx, Config({ routes: [route] }))
 const signal = new AbortController().signal
@@ -53,4 +60,35 @@ assert.equal(await lookup(), undefined)
 profile.api = 'openai-responses'
 ctx.emit('loader/volatile-update')
 assert.ok(await lookup())
+if (newer) {
+  // The transport depends on immutable SDK identities before the adapter serializes them.
+  const callId = 'call_demo|fc_demo'
+  const messages = [
+    llm.createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'hello' }] }),
+    llm.createAssistantMessage({ source: selection, content: [
+      { type: 'tool-call', name: 'read_media', id: callId, arguments: '{}' },
+    ] }),
+    llm.createToolResultMessage({ callId, isError: false, content: [{ type: 'text', text: '{}' }] }),
+    llm.createUserMessage({ source: { kind: 'runtime-context' }, content: [{ type: 'text', text: 'notice' }] }),
+  ]
+  const ids = messages.map(m => m.id)
+  assert.ok(ids.every(id => typeof id === 'string' && id.length > 0))
+  assert.equal(new Set(ids).size, messages.length)
+  let received
+  class OfflineAdapter extends llm.LlmAdapter {
+    async * stream(options) {
+      received = options.messages
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }
+  }
+  ctx.llm.registerAdapter([route.provider], new OfflineAdapter())
+  for await (const chunk of ctx.llm.stream({ ...selection, sessionId: agent.id, messages, signal })) {
+    assert.notEqual(chunk.reason?.kind, 'error', chunk.reason?.failure?.message)
+  }
+  assert.deepEqual(received.map(m => m.id), ids)
+  assert.deepEqual(received.map(m => m.source.kind), ['user', 'model', 'tool', 'runtime-context'])
+  assert.equal(received[2].source.callId, callId)
+  assert.equal(received[2].toolCallId, callId)
+  console.log('passed: SDK message identities, sources, tool result and offline LLM dispatch')
+}
 console.log(sdk('dsh-tools/package.json').version, 'passed: empty session, switch, stale call, endpoint, API, restore')

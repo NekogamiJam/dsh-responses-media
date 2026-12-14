@@ -197,8 +197,7 @@ function wav(pcm, samples) {
   return bytes
 }
 
-export async function decode(path, meta, args, signal) {
-  signal?.throwIfAborted()
+export function decodePlan(meta, args) {
   const { start_seconds: start = 0, end_seconds: requestedEnd = meta.duration, modalities, fps = 1, max_edge: edge = 1024, crop } = args
   if (!Number.isFinite(start) || start < 0 || start >= meta.duration) {
     throw new Error(`Invalid start_seconds: ${start}. Choose 0 <= start_seconds < ${meta.duration} (media duration in seconds).`)
@@ -214,7 +213,12 @@ export async function decode(path, meta, args, signal) {
   const frames = modalities.includes('frames')
   if (audio && (!meta.hasAudio || duration > 300)) throw new Error('Audio requires an audio track and at most 300 seconds')
   if (frames && meta.kind !== 'video') throw new Error('Frames require video')
-  const filter = frames && frameFilter(meta, fps, edge, crop, duration)
+  return { start, end, duration, frames, audio, filter: frames && frameFilter(meta, fps, edge, crop, duration) }
+}
+
+export async function decode(path, meta, args, signal) {
+  signal?.throwIfAborted()
+  const { start, end, duration, frames, audio, filter } = decodePlan(meta, args)
   const file = await localFile(path)
   const input = ['-nostdin', '-nostats', '-threads', '2', '-ss', start.toFixed(6), '-t', duration.toFixed(6), ...inputArgs(file)]
   const result = { frames: [], start, end }

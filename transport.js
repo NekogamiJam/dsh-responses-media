@@ -17,6 +17,10 @@ async function* dispatch(storage, state, next) {
       if (!state.sent && !['error', 'aborted'].includes(result.value.reason?.kind)) {
         throw new Error('Responses Media: current adapter bypassed the media transport')
       }
+      if (result.value.type === 'finish' && state.accepted && !state.signal.aborted &&
+          ['stop', 'tool-calls', 'max-tokens'].includes(result.value.reason?.kind)) {
+        state.session.ledger?.commit(state.generation, state.accepted)
+      }
       yield result.value
     }
   } finally {
@@ -72,7 +76,11 @@ export function installTransport(ctx, prepare, currentRoute) {
       state.signal.throwIfAborted()
       if (!currentRoute(state.route)) throw new Error('Responses Media: media permissions changed')
       state.sent = true
-      return previous(input, { ...init, headers, body: JSON.stringify(amended), redirect: 'error' })
+      state.accepted = undefined
+      const candidates = state.sentBlocks
+      const response = await previous(input, { ...init, headers, body: JSON.stringify(amended), redirect: 'error' })
+      if (response.ok && currentRoute(state.route) && candidates === state.sentBlocks) state.accepted = candidates
+      return response
     }
     globalThis.fetch = mediaFetch
     return () => {
