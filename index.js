@@ -28,6 +28,7 @@ function makeTool(execute) {
       start_seconds: { type: 'number', description: 'Inclusive start, default 0.' },
       end_seconds: { type: 'number', description: 'Exclusive end, defaults to file duration. Values beyond EOF are clipped to the actual duration before applying limits.' },
       modalities: { type: 'array', items: { type: 'string', enum: ['frames', 'audio'] } },
+      repeat: { type: 'boolean', description: 'Send the media again even if the same version and selection are already present. Use only if a fresh playback is needed.' },
       fps: { type: 'number', description: 'Frames per second (>0 to 8). Default 1.' },
       max_edge: { type: 'integer', description: 'Maximum JPEG edge, default 1024, limit 2048.' },
       crop: { type: 'object', description: 'Optional normalized rectangle in [0,1], origin top left.',

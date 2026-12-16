@@ -52,7 +52,10 @@ test('long, oversized, converted and historical files remain metadata only', asy
 
 test('verify digest before transmission and reject cross-session selection', async () => {
   const changed = { ...item, ref: { ...ref, attachmentId: 'sha256:' + 'a'.repeat(64) } }
-  await assert.rejects(augment({ input: [user(text('[file]'))] }, request({ item: changed, current: true })), /verification/)
+  const output = await augment({ input: [user(text('continue'), text('[file]'))] }, request({ item: changed, current: true }))
+  assert.equal(output.input[0].content[0].text, 'continue')
+  assert.match(output.input[0].content[1].text, /could not be verified/)
+  assert.ok(output.input[0].content.every(part => part.type !== 'input_audio'))
   const other = new MediaSession({}, 'other')
   await assert.rejects(other.execute({ media_id: item.id }, signal), /current conversation/)
 })

@@ -1,4 +1,4 @@
-import { open, stat } from 'node:fs/promises'
+import { open, realpath, stat } from 'node:fs/promises'
 import { basename, isAbsolute, normalize, resolve } from 'node:path'
 
 // Optional shorthand for automatically preparing user-supplied media.
@@ -51,27 +51,71 @@ export async function resolveReference(ctx, agent, mention, signal) {
   if (!isAbsolute(path) || /^[\\/]{2}/.test(path) || fs.processPathFromHostPath(path) !== normalize(path)) {
     throw new Error('Unsupported media location')
   }
+  const canonical = await realpath(path)
+  if (!isAbsolute(canonical) || /^[\\/]{2}/.test(canonical) || fs.processPathFromHostPath(canonical) !== normalize(canonical)) {
+    throw new Error('Unsupported media location')
+  }
   const info = await stat(path)
-  return { ...mention, path, bytes: info.size, signature: fingerprint(info) }
+  return { ...mention, sourcePath: local, path, canonical, bytes: info.size, signature: fingerprint(info) }
+}
+
+export async function checkReplaySource(ctx, agent, ref, signal) {
+  // Revalidate the original local mapping and permission without reading the
+  // replacement. Historical bytes represent the file at the time of the read.
+  try {
+    const source = await resolveReference(ctx, agent, { path: ref.sourcePath }, signal)
+    if (source.path !== ref.path || source.canonical !== ref.canonical) throw new StaleMediaError()
+    // On Windows access(R_OK) may not check the ACL. Open only to check that
+    // the source is readable; no bytes are read from the current version.
+    const file = await open(source.path, 'r')
+    try {
+      validateReference(source, await file.stat())
+      await checkReference(source)
+      signal.throwIfAborted()
+    } finally {
+      await file.close()
+    }
+  } catch (error) {
+    signal.throwIfAborted()
+    throw new StaleMediaError(error)
+  }
+}
+
+export class StaleMediaError extends Error {
+  constructor(cause, message = 'Referenced media changed or is no longer available. Read the path again.') {
+    super(message, { cause })
+  }
+}
+
+function validateReference(ref, info) {
+  if (!info.isFile() || info.size <= 0 || fingerprint(info) !== ref.signature) throw new StaleMediaError()
+}
+
+function rethrowFileError(error) {
+  if (['ENOENT', 'ENOTDIR', 'EISDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(error?.code)) throw new StaleMediaError(error)
+  throw error
 }
 
 export async function checkReference(ref) {
-  if (fingerprint(await stat(ref.path)) !== ref.signature) throw new Error('Referenced media changed. Read the path again.')
+  if (await realpath(ref.path).catch(rethrowFileError) !== ref.canonical) throw new StaleMediaError()
+  validateReference(ref, await stat(ref.path).catch(rethrowFileError))
 }
 
 // Direct audio alone is buffered. Video is seeked in place by the decoder.
 export async function readAudio(ref, signal) {
-  const file = await open(ref.path, 'r')
+  const file = await open(ref.path, 'r').catch(rethrowFileError)
   try {
+    validateReference(ref, await file.stat())
     const bytes = Buffer.alloc(ref.bytes)
     let offset = 0
     while (offset < bytes.length) {
       signal.throwIfAborted()
       const { bytesRead } = await file.read(bytes, offset, Math.min(bytes.length - offset, 1024 * 1024), offset)
-      if (!bytesRead) throw new Error('Referenced audio was truncated')
+      if (!bytesRead) throw new StaleMediaError()
       offset += bytesRead
     }
-    if (fingerprint(await file.stat()) !== ref.signature) throw new Error('Referenced audio changed')
+    validateReference(ref, await file.stat())
+    await checkReference(ref)
     return bytes
   } finally {
     await file.close()

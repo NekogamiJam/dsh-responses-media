@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 
-function digest({ anchor, label, clip }) {
-  const hash = createHash('sha256').update(JSON.stringify([anchor, label, clip.start, clip.end,
+function digest({ anchor, label, clip, duplicateOf, omission }) {
+  const hash = createHash('sha256').update(JSON.stringify([anchor, label, duplicateOf, omission, clip.start, clip.end,
     clip.audio?.length, clip.frames.map(f => [f.time, f.bytes.length])]))
   for (const frame of clip.frames) hash.update(frame.bytes)
   if (clip.audio) hash.update(clip.audio)
@@ -70,13 +70,15 @@ export class ReplayLedger {
     // Existing snapshots first, then new candidates. No capacity churn on append.
     const keys = new Set()
     for (const key of [...this.records.keys(), ...sent.keys()]) {
-      const parent = sent.get(key)?.parent
-      if (parent) keys.add(parent)
+      const record = sent.get(key)
+      if (record?.parent) keys.add(record.parent)
+      if (record?.duplicateOf) keys.add(record.duplicateOf)
       keys.add(key)
     }
     for (const key of keys) {
       const record = sent.get(key)
-      if (!record || next.size >= limits.groups || (record.parent && !next.has(record.parent))) continue
+      if (!record || next.size >= limits.groups || (record.parent && !next.has(record.parent)) ||
+          (record.duplicateOf && !next.has(record.duplicateOf))) continue
       const { clip } = record
       if (bytes + clip.size > limits.bytes || frames + clip.frames.length > limits.frames) continue
       const previous = this.records.get(key)

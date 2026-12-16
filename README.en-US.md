@@ -28,10 +28,11 @@ The plugin uses the provider card slot, a React portal, and a scoped wrapper aro
 
 On follow-ups, previously sent uploads and `read_media` selections can be **sent again** at their original positions in the same session and model route. This can improve prompt prefix stability, not guarantee cache hits. Network transfer, context and billing still apply.
 
-- Only confirmed HTTP and stream successes qualify. Replay reuses bytes in memory, not a fresh decode. Tool calls, receipts and file identities must still match. Local path selections are checked for changes. Uploaded files remain subject to normal verification.
-- Explicit `@` mentions use the same bounded replay policy as uploads. Previously sent audio, video metadata and selected clips may be resent in place. Historical mentions only check the file fingerprint and reuse confirmed snapshots. They do not reopen files for content or authorize new reads through stale IDs. Mention the file again or supply its path for new selections or after a change or eviction.
-- Replay payload limits: 8 MiB, 32 groups and 32 frames per session, 64 MiB globally, 15 minutes idle. These are not total process memory or cumulative transfer limits. Temporary decode buffers are separate and released on idle. No replay data is persisted by this plugin.
-- New selections take priority. Evicted history is not silently re-decoded. Pruning, file changes, route or permission changes, disposal and restart can invalidate replay. Branches do not inherit snapshots.
+- Only confirmed HTTP and stream successes qualify. Replay reuses bytes in memory rather than decoding again. Tool calls, receipts, identities and original positions must still match. Uploaded files remain subject to normal verification.
+- **Overwriting is not revocation.** Confirmed local path reads and `@` mentions can replay the version originally sent, even after the same path is overwritten. Replay rechecks the original location and read access without reading the replacement. Request an explicit path read for the new version; old IDs cannot read it. Removal, revoked access, a change to the resolved target, or pruning stops replay. This does not recall data already sent to the provider.
+- Replay payload limits: 8 MiB, 32 groups and 32 frames per session, 64 MiB globally, 15 minutes idle. These are not total process memory or cumulative transfer limits. Temporary decode buffers are separate and released on idle. No replay data is persisted. Snapshots are not inherited by other routes, new branches, or restarted hosts.
+- Same-turn reads of the same version and effective selection can reference the first media block instead of duplicating it, but only if that block is still present in the outgoing request. Use `repeat: true` to request another playback.
+- New selections take priority. Unavailable or over-budget media is omitted locally with guidance to reread the path or request a shorter interval, lower frame rate or smaller frame size. Evicted history is not silently decoded or restored.
 
 Tested offline with DSH `0.3.0-rc.1` and `0.3.0-rc.2` host SDKs and pi-ai adapters.
 

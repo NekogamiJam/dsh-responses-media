@@ -1,8 +1,16 @@
 import { createHash } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import { ReplayLedger } from './replay.js'
-import { decode, decodePlan, probe } from './media.js'
-import { references, resolveReference, checkReference, readAudio, pathReference } from './references.js'
+import { decode, decodePlan, probe, MediaBudgetError } from './media.js'
+import { references, resolveReference, checkReference, checkReplaySource, readAudio, pathReference, StaleMediaError } from './references.js'
+
+const staleHint = 'Media changed or is unavailable; the previous bytes were omitted. If still needed and no newer read covers it, call read_media with the original path, not the old media_id; otherwise continue.'
+const attachmentHint = 'Attachment could not be verified or is unavailable. Its bytes were omitted. Continue with other inputs; ask for a new attachment only if needed.'
+class StaleAttachmentError extends StaleMediaError {
+  constructor(cause) { super(cause, attachmentHint) }
+}
+const recoverableFileError = error => ['ENOENT', 'ENOTDIR', 'EISDIR', 'EACCES', 'EPERM', 'ELOOP'].includes(error?.code)
+const attachmentSignature = ({ size, mtimeMs, ctimeMs }) => `${size}/${mtimeMs}/${ctimeMs}`
 
 export const sha = value => createHash('sha256').update(value).digest('hex')
 const MiB = 1024 ** 2
@@ -31,14 +39,20 @@ async function verify(store, ref, signal, collect = false) {
   const hash = createHash('sha256')
   let length = 0
   const chunks = []
-  for await (const chunk of store.readFileStream(ref, signal)) {
+  try {
+    for await (const chunk of store.readFileStream(ref, signal)) {
+      signal.throwIfAborted()
+      length += chunk.length
+      if (length > ref.bytes) throw new StaleAttachmentError()
+      hash.update(chunk)
+      if (collect) chunks.push(chunk)
+    }
+  } catch (error) {
     signal.throwIfAborted()
-    length += chunk.length
-    if (length > ref.bytes) throw new Error('Media size mismatch')
-    hash.update(chunk)
-    if (collect) chunks.push(chunk)
+    if (recoverableFileError(error)) throw new StaleAttachmentError(error)
+    throw error
   }
-  if (length !== ref.bytes || `sha256:${hash.digest('hex')}` !== ref.attachmentId) throw new Error('Media verification failed')
+  if (length !== ref.bytes || `sha256:${hash.digest('hex')}` !== ref.attachmentId) throw new StaleAttachmentError()
   if (collect) return Buffer.concat(chunks, length)
 }
 
@@ -89,7 +103,7 @@ function selections(messages, items, lastUser, ledger, visible, liveIds, snapsho
         const key = source != null ? sha(JSON.stringify(['tool', source, msg.toolCallId,
           calls.get(msg.toolCallId).arguments, result, item.signature, origins.get(item.ref.attachmentId), parent])) : undefined
         if (key) visible.add(key)
-        if (!historical || ledger.records.has(key)) results.set(msg.toolCallId, { item, args, result, key, historical, parent })
+        if (!historical || ledger.records.has(key)) results.set(msg.toolCallId, { item, args, result, key, historical, parent, owner })
       }
     } catch { /* The result was pruned or replaced by DSH policy. */ }
   }
@@ -105,10 +119,13 @@ export class MediaSession {
       this.ledger.clear()
       this.releaseClips()
       this.paths.clear()
+      this.currentMentions.clear()
       this.items.clear()
       this.checked.clear()
     }, { once: true })
     this.paths = new Map()
+    this.mentionOwner = undefined
+    this.currentMentions = new Map()
     this.ctx = ctx
     this.sessionId = sessionId
     this.checked = new Map()
@@ -121,10 +138,10 @@ export class MediaSession {
     const store = this.ctx.attachments
     const path = store.fileHostPath(ref)
     if (!path) throw new Error('Media requires local DSH file storage')
-    const { size, mtimeMs, ctimeMs } = await stat(path)
-    const signature = `${size}/${mtimeMs}/${ctimeMs}`
+    const info = await stat(path)
+    const signature = attachmentSignature(info)
     const cached = this.checked.get(ref.attachmentId)
-    if (cached?.signature === signature && cached.path === path && ref.bytes === size) return cached
+    if (cached?.signature === signature && cached.path === path && info.isFile() && ref.bytes === info.size) return cached
     await verify(store, ref, signal)
     const meta = await probe(path, signal)
     const item = { id: 'm_' + sha(`${this.sessionId}/${ref.attachmentId}`).slice(0, 24), ref, path, signature, meta }
@@ -156,6 +173,18 @@ export class MediaSession {
       b.type === 'file' && b.attachment.attachmentId === ref.attachmentId))
   }
 
+  async checkReplay(item, signal) {
+    if (item.ref.signature) return checkReplaySource(this.ctx, this.ctx.agents.get(this.sessionId), item.ref, signal)
+    const path = this.ctx.attachments.fileHostPath(item.ref)
+    if (!path || path !== item.path) throw new StaleAttachmentError()
+    const info = await stat(path).catch(error => {
+      if (recoverableFileError(error)) throw new StaleAttachmentError(error)
+      throw error
+    })
+    signal.throwIfAborted()
+    if (!info.isFile() || attachmentSignature(info) !== item.signature) throw new StaleAttachmentError()
+  }
+
   async prepare(options, route, signal) {
     const items = new Map(this.paths)
     const handles = new Map()
@@ -168,6 +197,11 @@ export class MediaSession {
       if (entry.key) visible.add(entry.key)
     }
     const lastUser = options.messages.findLastIndex(isUser)
+    const owner = options.messages[lastUser]?.id ?? options.messages[lastUser]
+    if (owner !== this.mentionOwner) {
+      this.mentionOwner = owner
+      this.currentMentions.clear()
+    }
     for (const [index, msg] of options.messages.entries()) {
       if (!isUser(msg)) continue
       for (const [position, block] of msg.content.entries()) {
@@ -202,23 +236,29 @@ export class MediaSession {
         if (!mentions.has(token)) mentions.set(token, [])
         mentions.get(token).push(entry)
         try {
+          const record = this.ledger.records.get(key)
+          const snapshot = record?.mention && route[record.mention.meta.kind] && Date.now() < this.ledger.expires ? record : undefined
           if (current) {
-            entry.item = await this.inspectLocal(mention, signal)
-            if (!route[entry.item.meta.kind]) { delete entry.item; continue }
-            items.set(entry.item.id, entry.item)
+            const item = this.currentMentions.get(token) ?? snapshot?.mention ?? await this.inspectLocal(mention, signal)
+            if (!route[item.meta.kind]) continue
+            this.currentMentions.set(token, item)
+            items.set(item.id, item)
+            if (snapshot?.mention.id === item.id) await this.checkReplay(item, signal)
+            else await checkReference(item.ref)
+            entry.item = item
           } else {
-            const record = this.ledger.records.get(key)
-            if (!record?.mention || !route[record.mention.meta.kind] || Date.now() >= this.ledger.expires) continue
-            await checkReference(record.mention.ref)
-            entry.item = record.mention
+            if (!snapshot) continue
+            await this.checkReplay(snapshot.mention, signal)
+            entry.item = snapshot.mention
             if (!snapshots.has(msg.id)) snapshots.set(msg.id, new Map())
             snapshots.get(msg.id).set(entry.item.id, entry.item)
           }
           if (key) visible.add(key)
-        } catch {
+        } catch (error) {
           signal.throwIfAborted()
-          if (!current) continue
-          entry.error = `Cannot open local media ${JSON.stringify(mention.name)}. Check its path or attach the file.`
+          if (error instanceof StaleMediaError) entry.error = staleHint
+          else if (!current) continue
+          else entry.error = `Cannot open local media ${JSON.stringify(mention.name)}. Check its path or attach the file.`
         }
         handles.set(token, entry)
       }
@@ -290,14 +330,20 @@ export class MediaSession {
 
   async clip(item, args, signal) {
     if (item.ref.signature) await checkReference(item.ref)
+    else await this.checkReplay(item, signal)
     const key = JSON.stringify([item.id, decodePlan(item.meta, args)])
     const cached = this.clips.get(key)
     if (cached) return cached
-    if (!item.ref.signature && await this.inspect(item.ref, signal) !== item) throw new Error('Attachment changed. Retry the request.')
-    const clip = await decode(item.path, item.meta, args, signal)
+    const clip = await decode(item.path, item.meta, args, signal).catch(async error => {
+      signal.throwIfAborted()
+      if (item.ref.signature) await checkReference(item.ref)
+      else await this.checkReplay(item, signal)
+      throw error
+    })
     if (item.ref.signature) await checkReference(item.ref)
+    else await this.checkReplay(item, signal)
     const size = clip.frames.reduce((total, frame) => total + frame.bytes.length, clip.audio?.length ?? 0)
-    if (size > maxMedia) throw new Error('Selected media exceeds 80 MiB. Reduce the duration, frame rate or frame size.')
+    if (size > maxMedia) throw new MediaBudgetError('Selected media exceeds 80 MiB. Reduce the duration, frame rate or frame size.')
     if (this.clips.has(key)) return this.clips.get(key)
     while (this.clips.size && this.cacheSize + size > maxMedia) {
       const [old, value] = this.clips.entries().next().value
@@ -342,7 +388,12 @@ export class MediaSession {
       this.items.set(item.id, item)
     }
     if (!args.modalities?.length) return JSON.stringify({ status: 'metadata', ...describe(item) })
-    const clip = await this.clip(item, args, signal)
+    let clip
+    try { clip = await this.clip(item, args, signal) } catch (error) {
+      signal.throwIfAborted()
+      if (!(error instanceof MediaBudgetError)) throw error
+      return JSON.stringify({ status: 'omitted', media_id: item.id, reason: error.message })
+    }
     return JSON.stringify({ status: 'decoded', media_id: item.id, start: clip.start, end: clip.end,
       frames: clip.frames.map(frame => frame.time), audio: !!clip.audio })
   }
@@ -362,8 +413,13 @@ export async function augment(body, state) {
   const deferred = []
   const sent = state.sentBlocks = new Map()
   const records = session.ledger?.records
-  // Current requests take priority. Historical reads never invoke FFmpeg.
-  for (const [callId, { item, args, result, key, historical, parent }] of [...results].reverse()) {
+  const currentTools = [], historicalTools = []
+  const livePayloads = [], aliasesByKey = new Map()
+  const originals = new Map(), sentOriginals = new Map()
+  const emptyClip = { frames: [], size: 0 }
+  const budgetHint = 'Media omitted for request size. If still needed, request a shorter interval, lower fps, or smaller max_edge.'
+  const fits = (sound, bytes, count) => audioSize + sound <= maxAudio && total + bytes <= maxMedia && frames + count <= 128
+  for (const [callId, { item, args, result, key, historical, parent, owner }] of results) {
     // pi-ai serializes call|item differently for named OpenAI and custom routes.
     const aliases = [callId, callId.split('|')[0], callId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64).replace(/_+$/, '')]
     const outputs = body.input.filter(part => part.type === 'function_call_output' && aliases.includes(part.call_id))
@@ -379,12 +435,27 @@ export async function augment(body, state) {
     let last = index
     while (body.input[last + 1]?.type === 'function_call_output') last++
     const anchor = sha(JSON.stringify([call?.call_id, call?.arguments, output.call_id, body.input[last].call_id]))
-    function insert(clip, record) {
+    const record = paired && records?.get(key)
+    const identity = paired && key && JSON.stringify([owner, item.id, item.signature, decodePlan(item.meta, args)])
+    inserted.set(output, [])
+    const hint = message => inserted.set(output, [text(`read_media ${callId}: ${message}`)])
+    function omitBudget(captured) {
+      hint(budgetHint)
+      if (key && paired) sent.set(key, captured ?? { clip: emptyClip, anchor, parent, omission: true })
+    }
+    function insert(clip, captured) {
       const soundSize = clip.audio?.length ?? 0
-      if (audioSize + soundSize > maxAudio || total + clip.size > maxMedia || frames + clip.frames.length > 128) {
-        inserted.set(output, [text(`Call ${callId} omitted for request size. Read a smaller segment if needed.`)])
-        return
+      const frameCount = clip.frames.length
+      if (!historical && soundSize <= maxAudio && clip.size <= maxMedia && frameCount <= 128) {
+        while (!fits(soundSize, clip.size, frameCount) && livePayloads.length) {
+          const oldest = livePayloads.shift()
+          audioSize -= oldest.sound
+          total -= oldest.bytes
+          frames -= oldest.frames
+          oldest.omit()
+        }
       }
+      if (!fits(soundSize, clip.size, frameCount)) return omitBudget()
       total += clip.size
       audioSize += soundSize
       frames += clip.frames.length
@@ -394,21 +465,61 @@ export async function augment(body, state) {
       }
       if (clip.audio) parts.push(text(`Audio ${clip.start}–${clip.end}s`), audio('audio/wav', clip.audio))
       inserted.set(output, parts)
-      if (key && paired) sent.set(key, record ?? { clip, anchor, parent })
-    }
-    if (!historical) {
-      insert(await session.clip(item, args, signal))
-      continue
-    }
-    inserted.set(output, [])
-    deferred.unshift(async () => {
-      const record = records?.get(key)
-      if (!record || record.anchor !== anchor || (parent && !sent.has(parent))) return
-      if (item.ref.signature) {
-        try { await checkReference(item.ref) } catch { return }
+      if (key && paired) sent.set(key, captured ?? { clip, anchor, parent })
+      const original = identity && (soundSize || frameCount) ? { key, callId, identity } : undefined
+      if (original) {
+        sentOriginals.set(key, original)
+        if (!originals.has(identity)) originals.set(identity, original)
       }
-      insert(record.clip, record)
-    })
+      if (!historical) livePayloads.push({ sound: soundSize, bytes: clip.size, frames: frameCount, omit() {
+        if (original) {
+          sentOriginals.delete(key)
+          if (originals.get(identity) === original) {
+            const replacement = [...sentOriginals.values()].find(other => other.identity === identity)
+            if (replacement) originals.set(identity, replacement)
+            else originals.delete(identity)
+          }
+          for (const drop of aliasesByKey.get(key) ?? []) drop()
+          aliasesByKey.delete(key)
+        }
+        omitBudget()
+      } })
+    }
+    function alias(original, captured) {
+      hint(`Same media version and selection as read_media ${original.callId}; use the media blocks already provided for that call.`)
+      sent.set(key, captured ?? { clip: emptyClip, anchor, parent, duplicateOf: original.key })
+      if (!aliasesByKey.has(original.key)) aliasesByKey.set(original.key, [])
+      aliasesByKey.get(original.key).push(omitBudget)
+    }
+    async function run() {
+      try {
+        if (parent && !(historical ? sent.has(parent) : boundParents.has(parent))) return
+        if (record) {
+          if (record.anchor !== anchor) return
+          if (record.omission) return omitBudget(record)
+          await session.checkReplay(item, signal)
+          if (!record.duplicateOf) return insert(record.clip, record)
+          const original = sentOriginals.get(record.duplicateOf)
+          if (original && original.identity === identity) return alias(original, record)
+          if (historical) return
+          // The original is no longer present on this wire. Apply normal live
+          // authorization and budget instead of emitting a dangling reference.
+        } else if (historical) return
+        const original = identity && originals.get(identity)
+        if (original && !args.repeat && !record) {
+          if (item.ref.signature) await checkReference(item.ref)
+          else await session.checkReplay(item, signal)
+          return alias(original)
+        }
+        insert(await session.clip(item, args, signal))
+      } catch (error) {
+        signal.throwIfAborted()
+        if (error instanceof StaleMediaError) hint(error instanceof StaleAttachmentError ? attachmentHint : staleHint)
+        else if (error instanceof MediaBudgetError) hint(error.message)
+        else throw error
+      }
+    }
+    ;(historical ? historicalTools : currentTools).push({ index, run })
   }
   // rc.5 flattens adjacent text blocks including file handles. rc.1 keeps
   // them distinct. Split only exact handles already verified by the session.
@@ -435,7 +546,7 @@ export async function augment(body, state) {
     points.forEach(({ block, offset }, i) => {
       const entry = entries[i]
       if (!entry.item && !entry.error) return
-      if (!entry.current && !records?.has(entry.key)) return
+      if (!entry.current && !entry.error && !records?.has(entry.key)) return
       if (!splits.has(block)) splits.set(block, [])
       splits.get(block).push({ offset, token, entry })
     })
@@ -476,6 +587,13 @@ export async function augment(body, state) {
     if (matches.length === entries.length) matches.forEach((part, i) => bound.set(part, entries[i]))
     else for (const part of matches) bound.set(part, { error: 'Ambiguous attachment. Attach it again.' })
   }
+  const boundParents = new Set([...bound.values()].map(entry => entry.key).filter(Boolean))
+  const runTools = async queue => {
+    for (const { run } of queue.sort((a, b) => a.index - b.index)) await run()
+  }
+  // Live selections reserve request budget before historical snapshots. In
+  // each group, only an earlier media block actually inserted here can be reused.
+  await runTools(currentTools)
   const seen = new Set()
   for (const message of [...messages].reverse()) {
     if (message.role !== 'user' || !Array.isArray(message.content)) continue
@@ -484,15 +602,46 @@ export async function augment(body, state) {
       if (state.mentions?.has(part.text) && !bound.has(part)) continue
       const entry = bound.get(part) ?? handles.get(part.text)
       if (!entry) continue
-      if (entry.error) { replacements.set(part, [text(entry.error)]); continue }
+      if (entry.error) { replacements.set(part, [text(entry.error === staleHint ? `${part.text}\n${staleHint}` : entry.error)]); continue }
       const { item, current } = entry
       const { ref, meta } = item
       const label = JSON.stringify(describe(item))
+      if (ref.token && current && records?.get(entry.key)?.mention?.id === item.id) {
+        const snapshot = records.get(entry.key)
+        try {
+          await session.checkReplay(item, signal)
+        } catch (error) {
+          signal.throwIfAborted()
+          if (!(error instanceof StaleMediaError)) throw error
+          replacements.set(part, [text(`${part.text}\n${staleHint}`)])
+          continue
+        }
+        const bytes = snapshot.clip.audio
+        if (bytes && audioSize + bytes.length <= maxAudio && total + bytes.length <= maxMedia) {
+          audioSize += bytes.length
+          total += bytes.length
+          replacements.set(part, [text(label), audio(meta.mime, bytes)])
+          sent.set(entry.key, snapshot)
+        } else {
+          replacements.set(part, [text(`${label}\nUse read_media to inspect specific time ranges of this attachment.`)])
+          if (!bytes) sent.set(entry.key, snapshot)
+        }
+        seen.add(item.id)
+        continue
+      }
       const inline = current && meta.kind === 'audio' && meta.mime && meta.duration <= 1200 && !seen.has(item.id)
         && 4 * Math.ceil(ref.bytes / 3) + meta.mime.length + 13 <= maxDataURL
         && audioSize + ref.bytes <= maxAudio && total + ref.bytes <= maxMedia
       if (inline) {
-        const bytes = ref.token ? await readAudio(ref, signal) : await verify(session.ctx.attachments, ref, signal, true)
+        let bytes
+        try {
+          bytes = ref.token ? await readAudio(ref, signal) : await verify(session.ctx.attachments, ref, signal, true)
+        } catch (error) {
+          signal.throwIfAborted()
+          if (!(error instanceof StaleMediaError)) throw error
+          replacements.set(part, [text(error instanceof StaleAttachmentError ? attachmentHint : `${part.text}\n${staleHint}`)])
+          continue
+        }
         audioSize += bytes.length
         total += bytes.length
         replacements.set(part, [text(label), audio(meta.mime, bytes)])
@@ -500,9 +649,15 @@ export async function augment(body, state) {
       } else {
         replacements.set(part, [text(`${label}\nUse read_media to inspect specific time ranges of this attachment.`)])
         if (current && ref.token && entry.key) sent.set(entry.key, { label, mention: item, clip: { size: 0, frames: [] } })
-        if (!current && entry.key) deferred.unshift(() => {
+        if (!current && entry.key) deferred.unshift(async () => {
           const record = records?.get(entry.key)
           if (!record || record.label !== label) return
+          try { await session.checkReplay(item, signal) } catch (error) {
+            signal.throwIfAborted()
+            if (!(error instanceof StaleMediaError)) throw error
+            replacements.set(part, [text(error instanceof StaleAttachmentError ? attachmentHint : `${part.text}\n${staleHint}`)])
+            return
+          }
           if (!record.clip.audio) {
             sent.set(entry.key, record)
             return
@@ -518,6 +673,7 @@ export async function augment(body, state) {
     }
   }
   for (const replay of deferred) await replay()
+  await runTools(historicalTools)
   if (handles.size && !replacements.size && [...handles.values()].some(entry => entry.current !== false)) {
     throw new Error('DSH media attachment mapping failed')
   }

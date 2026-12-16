@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 
 const require = createRequire(import.meta.url)
 const rate = 24000
+export class MediaBudgetError extends Error {}
 const formats = 'mov,matroska,webm,avi,asf,mpeg,mpegts,flv,ogg,mp3,wav,aac,flac,aiff,ac3,amr,caf,w64,wv,ape'
 
 async function localFile(path) {
@@ -75,7 +76,7 @@ function runProcess(tool, args, limit, signal) {
     child.on('error', error => { failure ??= error })
     child.stdout.on('data', chunk => {
       size += chunk.length
-      if (size > limit) stop(new Error('Decoded media exceeds byte limit'))
+      if (size > limit) stop(new MediaBudgetError('Decoded media exceeds byte limit. Request a shorter interval, lower fps, or smaller max_edge.'))
       else output.push(chunk)
     })
     child.stderr.setEncoding('utf8').on('data', chunk => {
@@ -145,7 +146,8 @@ export async function probe(path, signal) {
 }
 
 function frameFilter(meta, fps, edge, crop, duration) {
-  if (!(Number.isFinite(fps) && fps > 0 && fps <= 8) || Math.ceil(duration * fps - 1e-9) > 64) throw new Error('Use fps in (0, 8] and at most 64 frames')
+  if (!(Number.isFinite(fps) && fps > 0 && fps <= 8)) throw new Error('Use fps in (0, 8]')
+  if (Math.ceil(duration * fps - 1e-9) > 64) throw new MediaBudgetError('At most 64 frames. Request a shorter interval or lower fps.')
   if (!Number.isInteger(edge) || edge < 1 || edge > 2048) throw new Error('max_edge must be an integer from 1 to 2048')
   // Select the first source frame in each requested interval. Preserve its PTS even for variable frame rates.
   const filters = ['settb=AVTB', `trim=start=0:end=${duration.toFixed(6)}`,
@@ -211,7 +213,8 @@ export function decodePlan(meta, args) {
   const duration = end - start
   const audio = modalities.includes('audio')
   const frames = modalities.includes('frames')
-  if (audio && (!meta.hasAudio || duration > 300)) throw new Error('Audio requires an audio track and at most 300 seconds')
+  if (audio && !meta.hasAudio) throw new Error('Audio requires an audio track')
+  if (audio && duration > 300) throw new MediaBudgetError('Audio is limited to at most 300 seconds. Request a shorter interval.')
   if (frames && meta.kind !== 'video') throw new Error('Frames require video')
   return { start, end, duration, frames, audio, filter: frames && frameFilter(meta, fps, edge, crop, duration) }
 }
