@@ -1,8 +1,9 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
+import { maxHostedVideoBytes } from './hosted-video.js'
 import { stat } from 'node:fs/promises'
 import { ReplayLedger } from './replay.js'
 import { decode, decodePlan, probe, MediaBudgetError } from './media.js'
-import { references, resolveReference, checkReference, checkReplaySource, readAudio, pathReference, StaleMediaError } from './references.js'
+import { references, resolveReference, checkReference, checkReplaySource, readReferenceBytes, pathReference, StaleMediaError } from './references.js'
 
 const staleHint = 'Media changed or is unavailable; the previous bytes were omitted. If still needed and no newer read covers it, call read_media with the original path, not the old media_id; otherwise continue.'
 const attachmentHint = 'Attachment could not be verified or is unavailable. Its bytes were omitted. Continue with other inputs; ask for a new attachment only if needed.'
@@ -21,11 +22,14 @@ const isUser = message => message.role === 'user' && message.source?.kind === 'u
 const audioExt = /\.(mp3|wav|wave|m4a|weba|ogg|opus|flac|aac|oga|aiff?|ac3|amr|caf|wma)$/i
 const videoExt = /\.(mp4|m4v|mov|webm|mkv|avi|mpeg|mpg|m2ts|wmv|flv|ogv|3gp)$/i
 
+const hosted = (item, route) => item.meta.kind === 'video' && route.nativeVideo === true
+const supported = (item, route) => route.audio || hosted(item, route)
+
 function candidate({ name, mediaType = '' }, route) {
-  if (audioExt.test(name)) return route.audio
-  if (/\.(webm|mp4|mkv|ogg)$/i.test(name)) return route.audio || route.video
-  if (videoExt.test(name)) return route.video
-  return (route.audio && mediaType.startsWith('audio/')) || (route.video && mediaType.startsWith('video/'))
+  if (mediaType.startsWith('video/')) return route.nativeVideo || route.audio
+  if (/\.(webm|mp4|mkv|ogg)$/i.test(name)) return route.audio || route.nativeVideo
+  if (videoExt.test(name)) return route.nativeVideo || route.audio
+  return route.audio && (audioExt.test(name) || mediaType.startsWith('audio/'))
 }
 
 export function hasFiles(messages, route) {
@@ -70,7 +74,7 @@ function mentionKey(msg, token) {
 }
 
 // Only a matching model call and its successful DSH result can authorize replay.
-function selections(messages, items, lastUser, ledger, visible, liveIds, snapshots = new Map()) {
+function selections(messages, items, lastUser, ledger, visible, liveIds, snapshots = new Map(), media) {
   const origins = new Map()
   const calls = new Map()
   const results = new Map()
@@ -96,14 +100,24 @@ function selections(messages, items, lastUser, ledger, visible, liveIds, snapsho
       if (historical && (!item || item.ref.token)) item = snapshots.get(messages[owner]?.id)?.get(receipt.media_id)
       if (args.path ? item?.ref.requestedPath !== args.path : args.media_id !== receipt.media_id) continue
       if (item?.ref.attachmentId && !origins.has(item.ref.attachmentId)) continue
-      if (item && ['metadata', 'decoded'].includes(receipt.status)) liveIds?.add(item.id)
-      if (item && receipt.media_id === item.id && receipt.status === 'decoded') {
+      const native = receipt.status === 'hosted' && args.upload_video === true && item && hosted(item, media?.route ?? {})
+      if (item && (native || ['metadata', 'decoded'].includes(receipt.status))) liveIds?.add(item.id)
+      if (item && receipt.media_id === item.id && (native || receipt.status === 'decoded')) {
         const source = messages[owner]?.id
         const parent = item.ref.token && owner >= 0 ? mentionKey(messages[owner], item.ref.token) : undefined
         const key = source != null ? sha(JSON.stringify(['tool', source, msg.toolCallId,
           calls.get(msg.toolCallId).arguments, result, item.signature, origins.get(item.ref.attachmentId), parent])) : undefined
         if (key) visible.add(key)
-        if (!historical || ledger.records.has(key)) results.set(msg.toolCallId, { item, args, result, key, historical, parent, owner })
+        if (native) {
+          const authorized = media.hostedIntents.get(receipt.intent) === item.id
+          const canUpload = !historical && authorized
+          if (key && (canUpload || media.uploads.has(key))) {
+            results.set(msg.toolCallId, { item, args, result, key, historical, parent, owner, native: true, canUpload })
+          }
+          continue
+        }
+        const clipArgs = receipt.frames_omitted === 'image_disabled' ? { ...args, modalities: ['audio'] } : args
+        if (!historical || ledger.records.has(key)) results.set(msg.toolCallId, { item, args: clipArgs, result, key, historical, parent, owner })
       }
     } catch { /* The result was pruned or replaced by DSH policy. */ }
   }
@@ -115,8 +129,13 @@ export class MediaSession {
     this.route = route
     this.controller = new AbortController()
     this.ledger = new ReplayLedger()
+    this.uploads = new Map()
+    this.hostedIntents = new Map()
+    this.hostedEpoch = 0
     this.controller.signal.addEventListener('abort', () => {
       this.ledger.clear()
+      this.uploads.clear()
+      this.hostedIntents.clear()
       this.releaseClips()
       this.paths.clear()
       this.currentMentions.clear()
@@ -185,7 +204,39 @@ export class MediaSession {
     if (!info.isFile() || attachmentSignature(info) !== item.signature) throw new StaleAttachmentError()
   }
 
+  async readHosted(item, signal) {
+    if (item.ref.signature) {
+      const agent = this.ctx.agents.get(this.sessionId)
+      const source = await resolveReference(this.ctx, agent, { path: item.ref.sourcePath }, signal)
+      if (source.path !== item.ref.path || source.canonical !== item.ref.canonical || source.signature !== item.ref.signature) {
+        throw new StaleMediaError()
+      }
+      const fs = this.ctx.get('fs')
+      if (typeof fs?.readBytes !== 'function') throw new Error('This DSH file provider cannot read original media bytes for hosted video')
+      const bytes = await fs.readBytes(source.target, signal, Math.min(item.ref.bytes, maxHostedVideoBytes))
+      if (bytes.length !== item.ref.bytes) throw new StaleMediaError()
+      await checkReference(source)
+      return bytes
+    }
+    return verify(this.ctx.attachments, item.ref, signal, true)
+  }
+
+  async hostedSourceAvailable(item, signal) {
+    try {
+      if (item.ref.signature) {
+        const source = await resolveReference(this.ctx, this.ctx.agents.get(this.sessionId), { path: item.ref.sourcePath }, signal)
+        if (source.signature !== item.ref.signature || source.canonical !== item.ref.canonical) return false
+      }
+      await this.checkReplay(item, signal)
+      return true
+    } catch {
+      signal.throwIfAborted()
+      return false
+    }
+  }
+
   async prepare(options, route, signal) {
+    const hostedEpoch = this.hostedEpoch
     const items = new Map(this.paths)
     const handles = new Map()
     const occurrences = new Map()
@@ -197,6 +248,7 @@ export class MediaSession {
       if (entry.key) visible.add(entry.key)
     }
     const lastUser = options.messages.findLastIndex(isUser)
+    const canUpload = !options.messages.slice(lastUser + 1).some(msg => msg.role === 'assistant' || msg.role === 'tool')
     const owner = options.messages[lastUser]?.id ?? options.messages[lastUser]
     if (owner !== this.mentionOwner) {
       this.mentionOwner = owner
@@ -216,10 +268,11 @@ export class MediaSession {
           register(handle, { error: `Cannot verify or decode ${JSON.stringify(ref.name)}. Check the file or attach it again.` })
           continue
         }
-        if (!route[item.meta.kind]) continue
-        items.set(item.id, item)
+        if (!supported(item, route)) continue
         const key = fileKey(msg, position, handle, item)
-        register(handle, { item, current: index === lastUser, key })
+        const native = hosted(item, route)
+        if (!native) items.set(item.id, item)
+        register(handle, { item, current: index === lastUser, native, canUpload: index === lastUser && canUpload, key })
       }
     }
     const snapshots = new Map()
@@ -236,16 +289,24 @@ export class MediaSession {
         if (!mentions.has(token)) mentions.set(token, [])
         mentions.get(token).push(entry)
         try {
+          const upload = route.nativeVideo ? this.uploads.get(key) : undefined
           const record = this.ledger.records.get(key)
-          const snapshot = record?.mention && route[record.mention.meta.kind] && Date.now() < this.ledger.expires ? record : undefined
+          const snapshot = record?.mention && supported(record.mention, route) && Date.now() < this.ledger.expires ? record : undefined
           if (current) {
-            const item = this.currentMentions.get(token) ?? snapshot?.mention ?? await this.inspectLocal(mention, signal)
-            if (!route[item.meta.kind]) continue
+            const item = this.currentMentions.get(token) ?? upload?.item ?? snapshot?.mention ?? await this.inspectLocal(mention, signal)
+            if (!supported(item, route)) continue
             this.currentMentions.set(token, item)
-            items.set(item.id, item)
-            if (snapshot?.mention.id === item.id) await this.checkReplay(item, signal)
-            else await checkReference(item.ref)
+            entry.native = hosted(item, route)
+            entry.canUpload = canUpload
+            if (!entry.native) {
+              items.set(item.id, item)
+              if (snapshot?.mention.id === item.id) await this.checkReplay(item, signal)
+              else await checkReference(item.ref)
+            }
             entry.item = item
+          } else if (upload?.item) {
+            entry.item = upload.item
+            entry.native = true
           } else {
             if (!snapshot) continue
             await this.checkReplay(snapshot.mention, signal)
@@ -263,36 +324,19 @@ export class MediaSession {
         handles.set(token, entry)
       }
     }
-    if (route.video && ([...items.values()].some(item => item.meta.kind === 'video') ||
-        [...handles.values()].some(entry => entry.item?.meta.kind === 'video'))) {
-      const model = await this.ctx.llm.resolveModelInfo(route.provider, route.model, signal)
-      if (!model.inputModalities?.includes('image')) {
-        for (const item of items.values()) if (item.meta.kind === 'video') items.delete(item.id)
-        for (const group of snapshots.values()) for (const item of group.values()) {
-          if (item.meta.kind === 'video') group.delete(item.id)
-        }
-        for (const entries of mentions.values()) for (const entry of entries) {
-          if (entry.item?.meta.kind !== 'video') continue
-          visible.delete(entry.key)
-          delete entry.item
-          entry.error = 'Responses Media: enable Image input for video'
-        }
-        for (const [handle, entry] of handles) {
-          if (entry.item?.meta.kind !== 'video') continue
-          occurrences.delete(handle)
-          handles.set(handle, { error: 'Responses Media: enable Image input for video' })
-        }
-      }
-    }
     this.items = items
     this.route = route
-    const results = selections(options.messages, items, lastUser, this.ledger, visible, undefined, snapshots)
+    const results = selections(options.messages, items, lastUser, this.ledger, visible, undefined, snapshots, this)
+    const wantsFrames = [...results.values()].some(r => r.args.modalities?.includes('frames'))
+    const framesAllowed = !wantsFrames || !!(await this.ctx.llm.resolveModelInfo(route.provider, route.model, signal)).inputModalities?.includes('image')
+    for (const key of this.uploads.keys()) if (!visible.has(key)) this.uploads.delete(key)
     const generation = this.ledger.begin(visible)
     if (![...results.values()].some(r => !r.historical)) this.releaseClips()
-    return { handles, occurrences, mentions, results, signal, route, session: this, generation }
+    return { handles, occurrences, mentions, results, signal, route, session: this, generation, framesAllowed, hostedEpoch }
   }
 
   reconcile(messages) {
+    this.hostedEpoch++
     // A replace can remove one receipt without affecting other turns. Do not
     // scan paths, probe files or restore anything based on a summary.
     const ids = new Set()
@@ -302,6 +346,7 @@ export class MediaSession {
       if (!isUser(msg)) continue
       for (const { token } of references(msg)) {
         const key = mentionKey(msg, token)
+        if (this.uploads.has(key)) visible.add(key)
         const item = this.ledger.records.get(key)?.mention
         if (!item) continue
         visible.add(key)
@@ -314,11 +359,13 @@ export class MediaSession {
         if (item) visible.add(fileKey(msg, position, this.ctx.llm.fileRequestText(block.attachment), item))
       })
     }
-    selections(messages, this.items, messages.findLastIndex(isUser), this.ledger, visible, ids, snapshots)
+    selections(messages, this.items, messages.findLastIndex(isUser), this.ledger, visible, ids, snapshots, this)
+    this.hostedIntents.clear()
     for (const id of this.paths.keys()) if (!ids.has(id)) {
       this.paths.delete(id)
       this.items.delete(id)
     }
+    for (const key of this.uploads.keys()) if (!visible.has(key)) this.uploads.delete(key)
     this.ledger.begin(visible)
     this.releaseClips()
   }
@@ -357,6 +404,11 @@ export class MediaSession {
   }
 
   async execute(args, signal, messages) {
+    if (!this.route?.audio && !this.route?.nativeVideo) throw new Error('Enable Audio or Video to use read_media')
+    if (args.upload_video && !this.route.nativeVideo) throw new Error('Enable Video to send an original MP4')
+    if (args.upload_video && ['start_seconds', 'end_seconds', 'modalities', 'fps', 'max_edge', 'crop', 'repeat'].some(key => args[key] !== undefined)) {
+      throw new Error('upload_video sends the whole MP4; omit segment and repeat options')
+    }
     if (Boolean(args.path) === Boolean(args.media_id)) throw new Error('Provide exactly one of path or media_id')
     signal.throwIfAborted()
     let item
@@ -370,11 +422,21 @@ export class MediaSession {
       }
       if (item.ref.signature) await checkReference(item.ref)
     }
-    const kind = item.meta.kind
-    if (!this.route?.[kind]) throw new Error(`The current model has ${kind} input disabled`)
-    if (kind === 'video') {
+    const native = hosted(item, this.route)
+    if (args.upload_video && (!native || !/\.mp4$/i.test(item.ref.name) || item.ref.bytes > maxHostedVideoBytes)) {
+      throw new Error('upload_video needs a local MP4 video of at most 64 MiB')
+    }
+    if (!native && !this.route.audio) throw new Error('Enable Audio to read audio files or extract clips locally')
+    if (native && args.modalities?.length) throw new Error('Use upload_video for hosted video, or turn Video off to extract clips locally')
+    let framesOmitted
+    if (args.modalities?.includes('frames')) {
+      if (item.meta.kind !== 'video') throw new Error('Frames require video')
       const model = await this.ctx.llm.resolveModelInfo(this.route.provider, this.route.model, signal)
-      if (!model.inputModalities?.includes('image')) throw new Error('Responses Media: enable Image input for video')
+      if (!model.inputModalities?.includes('image')) {
+        if (!args.modalities.includes('audio')) throw new Error('Enable Image to read video frames; Audio alone can read the sound track.')
+        framesOmitted = 'image_disabled'
+        args = { ...args, modalities: ['audio'] }
+      }
     }
     signal.throwIfAborted()
     if (args.path) {
@@ -387,6 +449,12 @@ export class MediaSession {
       this.paths.set(item.id, item)
       this.items.set(item.id, item)
     }
+    if (args.upload_video) {
+      const intent = randomUUID()
+      if (this.hostedIntents.size >= 32) this.hostedIntents.delete(this.hostedIntents.keys().next().value)
+      this.hostedIntents.set(intent, item.id)
+      return JSON.stringify({ status: 'hosted', intent, ...describe(item) })
+    }
     if (!args.modalities?.length) return JSON.stringify({ status: 'metadata', ...describe(item) })
     let clip
     try { clip = await this.clip(item, args, signal) } catch (error) {
@@ -395,7 +463,8 @@ export class MediaSession {
       return JSON.stringify({ status: 'omitted', media_id: item.id, reason: error.message })
     }
     return JSON.stringify({ status: 'decoded', media_id: item.id, start: clip.start, end: clip.end,
-      frames: clip.frames.map(frame => frame.time), audio: !!clip.audio })
+      frames: clip.frames.map(frame => frame.time), audio: !!clip.audio,
+      ...(framesOmitted && { frames_omitted: framesOmitted }) })
   }
 }
 
@@ -413,13 +482,13 @@ export async function augment(body, state) {
   const deferred = []
   const sent = state.sentBlocks = new Map()
   const records = session.ledger?.records
-  const currentTools = [], historicalTools = []
+  const currentTools = [], historicalTools = [], hostedTools = []
   const livePayloads = [], aliasesByKey = new Map()
   const originals = new Map(), sentOriginals = new Map()
   const emptyClip = { frames: [], size: 0 }
   const budgetHint = 'Media omitted for request size. If still needed, request a shorter interval, lower fps, or smaller max_edge.'
   const fits = (sound, bytes, count) => audioSize + sound <= maxAudio && total + bytes <= maxMedia && frames + count <= 128
-  for (const [callId, { item, args, result, key, historical, parent, owner }] of results) {
+  for (const [callId, { item, args, result, key, historical, parent, owner, native, canUpload }] of results) {
     // pi-ai serializes call|item differently for named OpenAI and custom routes.
     const aliases = [callId, callId.split('|')[0], callId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64).replace(/_+$/, '')]
     const outputs = body.input.filter(part => part.type === 'function_call_output' && aliases.includes(part.call_id))
@@ -431,6 +500,14 @@ export async function augment(body, state) {
     if (historical && !paired) continue
     const visible = typeof output.output === 'string' ? output.output : output.output?.find(b => b.type === 'input_text')?.text
     if (visible !== result) continue
+    if (native) {
+      let wireArgs
+      try { wireArgs = JSON.parse(call?.arguments) } catch { /* unmapped */ }
+      if (!paired || wireArgs?.upload_video !== true || wireArgs.path !== args.path || wireArgs.media_id !== args.media_id) continue
+      inserted.set(output, [])
+      hostedTools.push([output, { item, key, current: !historical, canUpload }, parent])
+      continue
+    }
     const index = body.input.indexOf(output)
     let last = index
     while (body.input[last + 1]?.type === 'function_call_output') last++
@@ -494,6 +571,9 @@ export async function augment(body, state) {
     async function run() {
       try {
         if (parent && !(historical ? sent.has(parent) : boundParents.has(parent))) return
+        if (state.framesAllowed === false && args.modalities?.includes('frames')) {
+          return hint('Image input is now disabled. Request only audio to read the sound track.')
+        }
         if (record) {
           if (record.anchor !== anchor) return
           if (record.omission) return omitBudget(record)
@@ -546,7 +626,7 @@ export async function augment(body, state) {
     points.forEach(({ block, offset }, i) => {
       const entry = entries[i]
       if (!entry.item && !entry.error) return
-      if (!entry.current && !entry.error && !records?.has(entry.key)) return
+      if (!entry.current && !entry.native && !entry.error && !records?.has(entry.key)) return
       if (!splits.has(block)) splits.set(block, [])
       splits.get(block).push({ offset, token, entry })
     })
@@ -588,6 +668,31 @@ export async function augment(body, state) {
     else for (const part of matches) bound.set(part, { error: 'Ambiguous attachment. Attach it again.' })
   }
   const boundParents = new Set([...bound.values()].map(entry => entry.key).filter(Boolean))
+  const nativeEntries = [...bound].filter(([, entry]) => entry.native)
+  const matched = new Set(nativeEntries.map(([, entry]) => entry))
+  const expected = [...(state.occurrences?.values() ?? []), ...(state.mentions?.values() ?? [])].flat()
+  if (expected.some(entry => entry.native && entry.current && !matched.has(entry))) {
+    throw new Error('Responses Media: could not map the hosted video to its original user message. Attach it again.')
+  }
+  let hostedReference = false
+  if (nativeEntries.length || hostedTools.length) {
+    if (!state.sendHosted) throw new Error('Responses Media: hosted video requires the HTTP Responses transport.')
+    if (body.tools !== undefined && !Array.isArray(body.tools)) throw new Error('Responses Media: unexpected tools format')
+    if (body.tools?.some(tool => tool.type === 'video_read' && tool.execution !== 'server')) {
+      throw new Error('Responses Media: conflicting video_read execution mode.')
+    }
+    for (const [part, entry] of nativeEntries) {
+      const reference = await state.sendHosted(entry)
+      hostedReference ||= !!reference
+      replacements.set(part, reference ? [reference] : [text('Hosted video reference unavailable. Attach the MP4 again if needed.')])
+    }
+    for (const [output, entry, parent] of hostedTools) {
+      if (parent && !boundParents.has(parent)) continue
+      const reference = await state.sendHosted(entry)
+      hostedReference ||= !!reference
+      inserted.set(output, reference ? [reference] : [text('Hosted video reference unavailable. Call read_media again if needed.')])
+    }
+  }
   const runTools = async queue => {
     for (const { run } of queue.sort((a, b) => a.index - b.index)) await run()
   }
@@ -601,7 +706,7 @@ export async function augment(body, state) {
       if (part.type !== 'input_text') continue
       if (state.mentions?.has(part.text) && !bound.has(part)) continue
       const entry = bound.get(part) ?? handles.get(part.text)
-      if (!entry) continue
+      if (!entry || entry.native) continue
       if (entry.error) { replacements.set(part, [text(entry.error === staleHint ? `${part.text}\n${staleHint}` : entry.error)]); continue }
       const { item, current } = entry
       const { ref, meta } = item
@@ -635,7 +740,7 @@ export async function augment(body, state) {
       if (inline) {
         let bytes
         try {
-          bytes = ref.token ? await readAudio(ref, signal) : await verify(session.ctx.attachments, ref, signal, true)
+          bytes = ref.token ? await readReferenceBytes(ref, signal) : await verify(session.ctx.attachments, ref, signal, true)
         } catch (error) {
           signal.throwIfAborted()
           if (!(error instanceof StaleMediaError)) throw error
@@ -688,5 +793,7 @@ export async function augment(body, state) {
       input.push({ role: 'user', content: pending.splice(0) })
     }
   }
-  return { ...body, input }
+  const tools = hostedReference && !body.tools?.some(tool => tool.type === 'video_read')
+    ? [...(body.tools ?? []), { type: 'video_read', execution: 'server' }] : body.tools
+  return { ...body, input, ...(tools && { tools }) }
 }

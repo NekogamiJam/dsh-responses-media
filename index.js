@@ -13,7 +13,7 @@ export const inject = ['llm', 'tools', 'agents', 'attachments', 'settings']
 export const Config = z.object({
   routes: z.array(z.object({
     provider: z.string().required(), model: z.string().required(), endpoint: z.string().required(),
-    audio: z.boolean().default(false), video: z.boolean().default(false),
+    audio: z.boolean().default(false), video: z.boolean().default(false), nativeVideo: z.boolean().default(false),
   })).default([]).volatile(),
 })
 
@@ -21,10 +21,11 @@ const coordinate = { type: 'number', required: true }
 function makeTool(execute) {
   return defineTool({
     name: 'read_media',
-    description: 'Read local video or audio by path, or use a media_id from this session. Omit modalities or pass [] for metadata. Selected frames and sound follow the tool result as native inputs. Up to 64 frames and 300 seconds of audio per call.',
+    description: 'Read local media by path or session media_id. With Audio enabled, return requested audio and, when Video is off and Image is enabled, video frames. With Video enabled, use upload_video for hosted video. Omit both to get metadata.',
     parameters: {
       path: { type: 'string', description: 'Local absolute or session-relative file path. Use either path or media_id.' },
       media_id: { type: 'string', description: 'ID returned by a metadata query or attachment. Omit when using path.' },
+      upload_video: { type: 'boolean', description: 'Send the entire local MP4 to the configured provider for server-side video_read. Requires Video. Incompatible with segment options.' },
       start_seconds: { type: 'number', description: 'Inclusive start, default 0.' },
       end_seconds: { type: 'number', description: 'Exclusive end, defaults to file duration. Values beyond EOF are clipped to the actual duration before applying limits.' },
       modalities: { type: 'array', items: { type: 'string', enum: ['frames', 'audio'] } },
@@ -44,10 +45,10 @@ export function apply(ctx, config) {
   const stopped = new AbortController()
   const signalFor = signal => signal ? AbortSignal.any([signal, stopped.signal]) : stopped.signal
   const routeFor = selection => selection && config.routes.get().find(route =>
-    route.model === selection.model && route.provider === selection.provider && (route.audio || route.video))
+    route.model === selection.model && route.provider === selection.provider && (route.audio || route.nativeVideo))
   function sameRoute(route, active) {
     return !!active && active.provider === route.provider && active.model === route.model && active.endpoint === route.endpoint
-      && active.audio === route.audio && active.video === route.video
+      && active.audio === route.audio && !!active.nativeVideo === !!route.nativeVideo
   }
   function currentRoute(route) {
     return sameRoute(route, enabledRoute(route))
@@ -89,6 +90,7 @@ export function apply(ctx, config) {
     const route = agent && enabledRoute(agent.model.current())
     if (!route) throw new Error('read_media is disabled for the current model or provider')
     if (exec.parent) throw new Error('Call read_media directly in Standard mode')
+    if (exec.host) throw new Error('read_media only supports the local execution host')
     const session = sessionFor(agent, route)
     const signal = AbortSignal.any([signalFor(exec.signal), session.controller.signal])
     const result = await session.execute(args, signal, agent.session.deriveMessages())
@@ -125,7 +127,11 @@ export function apply(ctx, config) {
       || (event.surfaceOp && event.surfaceOp !== 'append')) refresh(ctx.agents.get(session.id))
   }, { global: true })
   ctx.on('agent/status', ({ agent, status }) => {
-    if (status === 'idle') sessions.get(agent.id)?.releaseClips()
+    if (status === 'idle') {
+      const session = sessions.get(agent.id)
+      session?.releaseClips()
+      session?.hostedIntents.clear()
+    }
   }, { global: true })
   ctx.on('agent/disposed', ({ agent }) => { forget(agent.id) }, { global: true })
   ctx.on('loader/volatile-update', () => {

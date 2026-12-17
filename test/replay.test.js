@@ -10,7 +10,7 @@ import { MediaSession, sha } from '../attachments.js'
 import { installTransport } from '../transport.js'
 
 const baseURL = 'https://offline.invalid/v1'
-const route = { provider: 'offline', model: 'synthetic', endpoint: sha(baseURL), audio: true, video: true }
+const route = { provider: 'offline', model: 'synthetic', endpoint: sha(baseURL), audio: true }
 const ffmpeg = createRequire(import.meta.url).resolve('@ffmpeg-installer/win32-x64/ffmpeg.exe')
 let dir, ref, bytes
 before(async () => {

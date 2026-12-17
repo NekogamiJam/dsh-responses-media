@@ -56,7 +56,7 @@ test('verify digest before transmission and reject cross-session selection', asy
   assert.equal(output.input[0].content[0].text, 'continue')
   assert.match(output.input[0].content[1].text, /could not be verified/)
   assert.ok(output.input[0].content.every(part => part.type !== 'input_audio'))
-  const other = new MediaSession({}, 'other')
+  const other = new MediaSession({}, 'other', route)
   await assert.rejects(other.execute({ media_id: item.id }, signal), /current conversation/)
 })
 

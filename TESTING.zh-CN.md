@@ -1,5 +1,16 @@
 # 测试与兼容性
 
+## 0.4.0
+
+全部为离线验证：以内存 `fetch` 模拟 Files 与 Responses 接收端，使用 FFmpeg 生成的合成 MP4 与 WAV。未发起真实提供商调用，未实测桌面端设置界面；`npm run check` 现已包含 `hosted-video.js` 的语法检查。
+
+- 托管视频上传与重用（`test/hosted-video.test.js`）：显式附件或当前用户 `@` 引用的合成 MP4 上传原始字节一次，POST 到与 Responses 请求同源同路径前缀的 `/files`，表单含 `purpose=user_data`、`expires_after[anchor]=created_at`、`expires_after[seconds]=3600`，仅携带凭据头与已配置的非框架请求头（Cookie 等不转发），上传与推理请求均 `redirect:"error"`。重试与追问在原位置重用 `input_video_reference`（`execution:"server"`）与同一 `file_id`，不重复上传；仅在实际产生引用时向请求工具追加服务端 `video_read`，且与用户自带的工具共存。
+- 能力与拒绝路径：带自定义前缀和认证头的模拟中转可接收任意模型 ID 的托管视频请求；模拟 Files 返回 HTTP 404 时不发送推理请求；模拟 Responses 返回 `Unsupported tool type: video_read` 时不自动抽帧。项目头变化或引用过期时不复用旧引用；旧版 `video` 标记不授权上传，仅音频时保留本地元数据与抽帧。
+- 上传防护：无法匹配原始用户消息或工具回执、内置 `video_read` 执行模式冲突、线路或历史已撤销时不上传；历史轮次和运行时伪附件不能触发新上传；宿主文件服务拒绝模型所选路径时不发起网络上传。
+- `read_media` 语义（`test/media.test.js`）：「音频」或「视频」任一开启即提供工具；仅开「视频」时音频文件报错要求先开启音频，视频文件按路径只返回元数据，指定选段参数会被拒绝并提示改用 `upload_video` 或关闭「视频」，`upload_video` 仅接受本机 `.mp4` 且不超过 64 MiB，与选段参数互斥，省略时只返回元数据；模型无图片输入时，画面与声音的合并请求降级为仅音轨（`frames_omitted:"image_disabled"`），仅请求画面报错。
+
+本地命令：`npm ci --ignore-scripts`、`npm run check`、`npm test`（Windows x64）。语法检查与 64 项离线测试通过。`test/host.mjs` 在 Desktop `0.3.0-rc.3` 的真实宿主 SDK 中验证标准模式工具注册、切换、旧调用失效及远程主机拒绝；`test/hosted-sdk.mjs` 使用同一宿主的实际 pi-ai 适配器，验证模拟 Files 上传、最终请求中的服务端视频引用，以及收到服务端工具 SSE 后正常结束、不转本地工具调用。
+
 ## 0.3.2
 
 离线比较模拟 Responses 接收端的实际请求项：本地文件覆盖后旧版保持原位置和字节，新 ID 由显式重读取得；删除、撤销路径权限或移除来源后不再回放。验证同轮去重保留原媒体块、`repeat` 可重发、原调用缺失时不产生悬空引用。测试还覆盖整段请求预算淘汰、关联去重提示撤回、各选段的预算提示及损坏附件局部降级。未用真实 Muze 请求推断缓存命中率。

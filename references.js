@@ -56,7 +56,7 @@ export async function resolveReference(ctx, agent, mention, signal) {
     throw new Error('Unsupported media location')
   }
   const info = await stat(path)
-  return { ...mention, sourcePath: local, path, canonical, bytes: info.size, signature: fingerprint(info) }
+  return { ...mention, sourcePath: local, path, canonical, target, bytes: info.size, signature: fingerprint(info) }
 }
 
 export async function checkReplaySource(ctx, agent, ref, signal) {
@@ -101,8 +101,8 @@ export async function checkReference(ref) {
   validateReference(ref, await stat(ref.path).catch(rethrowFileError))
 }
 
-// Direct audio alone is buffered. Video is seeked in place by the decoder.
-export async function readAudio(ref, signal) {
+// Both callers enforce their byte limits before capturing a verified original.
+export async function readReferenceBytes(ref, signal) {
   const file = await open(ref.path, 'r').catch(rethrowFileError)
   try {
     validateReference(ref, await file.stat())

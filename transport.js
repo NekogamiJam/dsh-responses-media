@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { augment, sha } from './attachments.js'
+import { hostedVideoSender } from './hosted-video.js'
 
 export function endpoint(url) {
   return String(url ?? '').trim().split(/[?#]/, 1)[0].replace(/\/+$/, '')
@@ -12,8 +13,8 @@ async function* dispatch(storage, state, next) {
   try {
     while (true) {
       const result = await storage.run(state, () => iterator.next())
-      if (result.done) break
       if (state.error) throw state.error
+      if (result.done) break
       if (!state.sent && !['error', 'aborted'].includes(result.value.reason?.kind)) {
         throw new Error('Responses Media: current adapter bypassed the media transport')
       }
@@ -42,13 +43,14 @@ export function installTransport(ctx, prepare, currentRoute) {
     })()
   }, { global: true })
 
-  ctx.on('llm-pi-ai/request-headers', (request, _headers, next) => {
+  ctx.on('llm-pi-ai/request-headers', (request, configured, next) => {
     const state = storage.getStore()
     if (state && !request.purpose && request.sessionId === state.session.sessionId
       && request.provider === state.route.provider && request.model === state.route.model) {
       const base = endpoint(request.baseURL)
       if (!base || sha(base) !== state.route.endpoint) throw new Error('Responses Media: endpoint changed. Check model settings.')
       state.url = new URL(`${base}/responses`)
+      state.configuredHeaders = [...new Headers(configured).keys()]
     }
     return next()
   }, { global: true })
@@ -67,14 +69,23 @@ export function installTransport(ctx, prepare, currentRoute) {
       if (typeof raw !== 'string') throw new Error('Responses Media: unexpected request encoding')
       const body = JSON.parse(raw)
       if (body.model !== state.route.model) return previous(input, init)
+      const headers = new Headers(init?.headers ?? request?.headers)
+      if (state.route.nativeVideo) state.sendHosted = hostedVideoSender({
+        url, signal: state.signal, sourceHeaders: headers, configuredHeaders: state.configuredHeaders,
+        uploads: state.session.uploads, fetch: previous,
+        currentRoute: () => currentRoute(state.route) && state.hostedEpoch === state.session.hostedEpoch,
+        read: item => state.session.readHosted(item, state.signal),
+        checkSource: item => state.session.hostedSourceAvailable(item, state.signal),
+      })
       const amended = await augment(body, state).catch(error => {
         state.error = error
         throw error
       })
-      const headers = new Headers(init?.headers ?? request?.headers)
       headers.delete('content-length')
       state.signal.throwIfAborted()
-      if (!currentRoute(state.route)) throw new Error('Responses Media: media permissions changed')
+      if (!currentRoute(state.route) || (state.route.nativeVideo && state.hostedEpoch !== state.session.hostedEpoch)) {
+        throw new Error('Responses Media: media permissions or history changed')
+      }
       state.sent = true
       state.accepted = undefined
       const candidates = state.sentBlocks

@@ -10,14 +10,18 @@ window.__ModuleLoader__.load({
     const recovery = new Map()
     const copy = {
       en: {
-        audio: 'Audio', video: 'Video', needsImage: 'Enable Image to use video.',
+        audio: 'Audio', nativeVideo: 'Video',
+        audioHelp: 'Direct audio and local read_media. Extracting frames also requires Image.',
+        videoHelp: 'Allows the model to send entire local MP4 files to this provider for server-side video_read. Requires provider support; no automatic fallback.',
         failed: 'Could not load media settings. Reopen the provider to retry.',
         unsaved: 'Media settings were not saved. Reopen the provider to review the draft.',
         pending: 'Saving media settings…', retry: 'Retry', cancel: 'Cancel',
         fallback: 'Media for saved models', save: 'Save media settings', saved: 'Media settings saved.',
       },
       zh: {
-        audio: '音频', video: '视频', needsImage: '请先勾选图片，再启用视频。',
+        audio: '音频', nativeVideo: '视频',
+        audioHelp: '原声直传和本地 read_media 工具；抽帧还需开启图片。',
+        videoHelp: '允许模型把本机完整 MP4 发给此线路，由服务端读取。是否支持取决于上游；失败不自动抽帧。',
         failed: '无法加载媒体设置，请重新打开提供商后重试。',
         unsaved: '媒体选项未保存，重新打开提供商可查看草稿。',
         pending: '正在保存媒体选项…', retry: '重试', cancel: '取消',
@@ -67,18 +71,15 @@ window.__ModuleLoader__.load({
       const routes = current.routes.filter(route => route.provider !== entry.provider ||
         (route.endpoint === current.endpoint && ids.has(route.model) && !changes.has(route.model)))
       for (const [model, flags] of changes) {
-        const row = current.models.find(item => item.id === model)
-        if (!row) throw new Error('Model changed')
-        if (flags.video && row.input?.length && !row.input.includes('image')) throw new Error('Image disabled')
+        if (!current.models.some(item => item.id === model)) throw new Error('Model changed')
         const initial = before.url === url ? before.selected.get(model) : undefined
         const latest = current.selected.get(model)
         const merged = {}
-        for (const key of ['audio', 'video']) {
+        for (const key of ['audio', 'nativeVideo']) {
           const edited = !!flags[key] !== !!initial?.[key]
           merged[key] = edited ? !!flags[key] : !!latest?.[key]
         }
-        if (merged.video && row.input?.length && !row.input.includes('image')) throw new Error('Image disabled')
-        if (merged.audio || merged.video) {
+        if (merged.audio || merged.nativeVideo) {
           routes.push({ provider: entry.provider, model, ...merged, endpoint: current.endpoint })
         }
       }
@@ -87,23 +88,22 @@ window.__ModuleLoader__.load({
       if (!result.ok) throw new Error('settings.mutate')
     }
 
-    function Choices({ t, flags, image, disabled, onChange, labelClass, control }) {
-      const hintId = React.useId()
-      function choice(key, blocked) {
+    function Choices({ t, flags, disabled, onChange, labelClass, control }) {
+      function choice(key, help) {
         const input = h('input', {
-          type: 'checkbox', disabled: disabled || blocked, checked: !blocked && flags[key] === true,
-          'aria-describedby': blocked ? hintId : undefined,
-          onChange: event => onChange({ audio: !!flags.audio, video: image && !!flags.video, [key]: event.target.checked }),
+          type: 'checkbox', disabled, checked: flags[key] === true,
+          'aria-description': t(help),
+          onChange: event => onChange({ audio: !!flags.audio, nativeVideo: !!flags.nativeVideo, [key]: event.target.checked }),
         })
         const check = control ? h('span', { className: control.wrapper }, input,
           h('span', { className: control.mark, 'aria-hidden': true },
             h('svg', { viewBox: '0 0 12 12', width: 12, height: 12 },
               h('path', { d: 'M2 6l2.5 2.5L10 3', fill: 'none', stroke: 'currentColor', strokeWidth: 1.6 }))),
           h('span', { className: control.dash, 'aria-hidden': true })) : input
-        return h('label', { className: labelClass, 'data-responses-media': '' }, check, h('span', null, t(key)))
+        return h('label', { className: labelClass, title: t(help), 'data-responses-media': '' }, check, h('span', null, t(key)))
       }
-      return h(React.Fragment, null, choice('audio', false), choice('video', !image),
-        !image && h('small', { id: hintId, style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('needsImage')))
+      return h(React.Fragment, null, choice('audio', 'audioHelp'), choice('nativeVideo', 'videoHelp'),
+        flags.nativeVideo && h('small', { style: { color: 'var(--dsw-alias-label-tertiary)' } }, t('videoHelp')))
     }
 
     // Use the host's translated labels and structural boundaries, never generated CSS selectors.
@@ -261,7 +261,7 @@ window.__ModuleLoader__.load({
               unknown = true
               continue
             }
-            const { model, image, target, labelClass } = info
+            const { model, target, labelClass } = info
             if (!drafts.has(key) && fallback.has(model) && snapshot.url === url) {
               drafts.set(key, { ...fallback.get(model), model, url })
             }
@@ -269,11 +269,8 @@ window.__ModuleLoader__.load({
             if (draft && (draft.model !== model || draft.url !== url)) drafts.delete(key)
             const saved = url === snapshot.url ? snapshot.selected.get(model) : undefined
             const flags = drafts.get(key) ?? saved ?? {}
-            if (!image && flags.video && !info.disabled) {
-              drafts.set(key, { model, url, audio: !!flags.audio, video: false })
-            }
             portals.push(createPortal(h(Choices, {
-              t, flags, image, labelClass, control: info.control, disabled: disabled || info.disabled || !model,
+              t, flags, labelClass, control: info.control, disabled: disabled || info.disabled || !model,
               onChange(next) {
                 drafts.set(key, { model, url, ...next })
                 refresh()
@@ -287,7 +284,6 @@ window.__ModuleLoader__.load({
               snapshot.models.map(model => h('div', { key: model.id, style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
                 model.id, h(Choices, {
                   t, flags: fallback.get(model.id) ?? snapshot.selected.get(model.id) ?? {},
-                  image: model.input?.length ? model.input.includes('image') : !!snapshot.selected.get(model.id)?.video || !!snapshot.defaultInput?.includes('image'),
                   onChange(next) { fallback.set(model.id, next); refresh() },
                 }))),
               h('button', { type: 'button', disabled: disabled || !fallback.size,

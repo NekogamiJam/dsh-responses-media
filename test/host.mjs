@@ -31,7 +31,10 @@ if (newer) {
   provide('llm', { listConfigurableProviders: () => directory })
 }
 provide('settings', { configure: () => () => {}, describe: () => [{ ns: 'mock', value: profile }] })
-apply(ctx, Config({ routes: [route] }))
+apply(ctx, Config({ routes: [route,
+  { ...route, model: 'hosted-only', audio: false, video: false, nativeVideo: true },
+  { ...route, model: 'legacy-only', audio: false },
+] }))
 const signal = new AbortController().signal
 async function lookup() {
   if (newer) return ctx.tools.getAll(agent).find(tool => tool.name === 'read_media')
@@ -40,7 +43,14 @@ async function lookup() {
 }
 const initial = await lookup()
 assert.ok(initial, 'empty session must offer read_media')
-for (const next of [{ provider: 'demo', model: 'disabled' }, { provider: 'other', model: 'enabled' }]) {
+selection = { provider: 'demo', model: 'hosted-only' }
+ctx.emit('session/event', agent.session, { type: 'model/selection', data: selection })
+assert.ok(await lookup(), 'Video alone must offer read_media')
+await assert.rejects(initial.execute({ path: 'other.mp4', upload_video: true }, { agent, signal, host: { id: 'remote' } }), /local execution host/)
+for (const next of [
+  { provider: 'demo', model: 'disabled' }, { provider: 'other', model: 'enabled' },
+  { provider: 'demo', model: 'legacy-only' },
+]) {
   selection = next
   ctx.emit('session/event', agent.session, { type: 'model/selection', data: selection })
   assert.equal(await lookup(), undefined)

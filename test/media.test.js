@@ -42,7 +42,7 @@ const local = {
 }
 
 test('a path works without uploads, mentions or previous messages, then remains usable by ID', async () => {
-  const route = { video: true, audio: false }
+  const route = { audio: true }
   const session = new MediaSession(local, 'direct', route)
   const info = JSON.parse(await session.execute({ path: movie }, signal, []))
   assert.equal(info.status, 'metadata')
@@ -67,16 +67,36 @@ test('a path works without uploads, mentions or previous messages, then remains 
   await assert.rejects(new MediaSession(local, 'other', route).execute(followUp, signal, []), /current conversation/)
 })
 
-test('model-selected paths respect input type by file content and reject non-local targets', async () => {
-  const video = new MediaSession(local, 'v', { video: true })
+test('model-selected paths reject incompatible reads and remote targets', async () => {
+  const video = new MediaSession(local, 'v', { nativeVideo: true })
+  const both = new MediaSession(local, 'both', { audio: true, nativeVideo: true })
   const audio = new MediaSession(local, 'a', { audio: true })
-  await assert.rejects(video.execute({ path: wave }, signal), /audio input disabled/)
-  await assert.rejects(audio.execute({ path: movie }, signal), /video input disabled/)
+  await assert.rejects(video.execute({ path: wave }, signal), /Enable Audio/)
+  await assert.rejects(both.execute({ path: movie, modalities: ['frames'] }, signal), /Use upload_video/)
+  await assert.rejects(audio.execute({ path: movie, upload_video: true }, signal), /Enable Video/)
+  await assert.rejects(both.execute({ path: movie, upload_video: true, end_seconds: 2 }, signal), /whole MP4/)
+  assert.equal(JSON.parse(await audio.execute({ path: movie }, signal)).kind, 'video')
   assert.equal(JSON.parse(await audio.execute({ path: wave, modalities: [] }, signal)).kind, 'audio')
   assert.equal(JSON.parse(await audio.execute({ path: wave, modalities: ['audio'] }, signal)).audio, true)
-  await assert.rejects(video.execute({ path: 'https://example.test/a.mp4' }, signal), /local file path/)
-  await assert.rejects(video.execute({ path: movie, media_id: 'one' }, signal), /exactly one/)
-  await assert.rejects(video.execute({}, signal), /exactly one/)
+  await assert.rejects(audio.execute({ path: 'https://example.test/a.mp4' }, signal), /local file path/)
+  await assert.rejects(audio.execute({ path: movie, media_id: 'one' }, signal), /exactly one/)
+  await assert.rejects(audio.execute({}, signal), /exactly one/)
+})
+
+test('Audio without Image can listen to a video, but cannot send any frames', async () => {
+  const route = { audio: true }
+  const ctx = { ...local, llm: { resolveModelInfo: () => ({ inputModalities: ['text'] }) } }
+  const session = new MediaSession(ctx, 'no-image', route)
+  const args = { path: movie, start_seconds: 1, end_seconds: 2, modalities: ['frames', 'audio'] }
+  const result = await session.execute(args, signal)
+  assert.equal(JSON.parse(result).frames_omitted, 'image_disabled')
+  assert.deepEqual(JSON.parse(result).frames, [])
+  const messages = [human('listen'), { role: 'assistant', content: [{ type: 'tool-call', name: 'read_media', id: 'listen', arguments: JSON.stringify(args) }] },
+    { role: 'tool', toolCallId: 'listen', content: [{ type: 'text', text: result }] }]
+  const state = await session.prepare({ messages }, route, signal)
+  const body = await augment({ input: [{ type: 'function_call_output', call_id: 'listen', output: result }] }, state)
+  assert.deepEqual(body.input.at(-1).content.filter(b => b.type !== 'input_text').map(b => b.type), ['input_audio'])
+  await assert.rejects(session.execute({ ...args, modalities: ['frames'] }, signal), /Enable Image/)
 })
 
 test('only current explicit human @mentions trigger automatic local preparation', () => {
@@ -98,7 +118,7 @@ test('quoted Chinese local MP4 path gives metadata then native frames and audio 
   const msg = human(`观察 @"${file}" 的内容`)
   const session = new MediaSession(local, 'local-media')
   const messages = [msg]
-  const route = { video: true, audio: false }
+  const route = { audio: true }
   const state = await session.prepare({ messages }, route, signal)
   const initial = { role: 'user', content: [{ type: 'input_text', text: msg.content[0].text }] }
   const first = await augment({ input: [initial] }, state)
