@@ -368,16 +368,24 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'remote', 'remote.settings'],
+      inject: ['slots', 'locale', 'remote'],
       apply(ctx) {
         ctx.effect(() => ctx.locale.register(namespace, copy), 'responses-media translations')
         ctx.effect(() => () => recovery.clear(), 'Discard unsaved media drafts')
-        const native = ctx.locale.bind('settings.models')
-        const t = ctx.locale.bind(namespace)
-        const settings = ctx.remote.settings
-        ctx.slots.inject(slot, () => ctx.slots.register({ name: slot, key: 'llm-pi-ai', locale: namespace },
-          ({ provider, configured }) => configured && provider?.provider
-            ? h(Provider, { key: provider.provider, entry: provider, settings, t, native }) : null))
+        const settingsKey = 'remote:settings'
+        const legacyKey = 'remote.settings'
+        function register(child, settings) {
+          const native = child.locale.bind('settings.models')
+          const t = child.locale.bind(namespace)
+          child.slots.inject(slot, () => child.slots.register({ name: slot, key: 'llm-pi-ai', locale: namespace },
+            ({ provider, configured }) => configured && provider?.provider
+              ? h(Provider, { key: provider.provider, entry: provider, settings, t, native }) : null))
+        }
+        ctx.inject([settingsKey], child => register(child, child.get(settingsKey)))
+        ctx.inject([legacyKey], child => {
+          // Alpha aliases the dotted key to the colon key; do not mount twice.
+          if (!child.get(settingsKey)) register(child, child.get(legacyKey))
+        })
       },
     }
   },

@@ -1,5 +1,11 @@
 # 测试与兼容性
 
+## 主分支：DSH 0.4.0-alpha.1 适配（尚未发包）
+
+- `engines.dsh` 保留原有 0.2/0.3 范围，只额外放行 `0.4.0-alpha.1`。后续 `0.4.0-rc.*` 仍需按实际版本复测，不预先放行。
+- Cordis 的设置关联服务从 `remote.settings` 改为 `remote:settings`。客户端优先使用新键，旧宿主继续使用旧键；在 alpha 的别名兼容期内只注册一次提供商卡片插槽。
+- 用 Windows x64 Desktop `0.3.0-rc.5` 随附的 SDK，以及单独安装在临时目录里的 npm `0.4.0-alpha.1` SDK，运行 `test/host.mjs`、`test/hosted-sdk.mjs`、`test/client-sdk.mjs`。两版均验证了清单版本门槛、工具注册和撤销、模型卡片插槽对设置服务的等待，以及实际 pi-ai 适配器的模拟 Files/Responses SSE 链。`npm run check` 与 64 项离线回归也通过。未安装 alpha Desktop、未实测设置界面点击、未请求真实模型线路。
+
 ## 0.4.0
 
 全部为离线验证：以内存 `fetch` 模拟 Files 与 Responses 接收端，使用 FFmpeg 生成的合成 MP4 与 WAV。未发起真实提供商调用，未实测桌面端设置界面；`npm run check` 现已包含 `hosted-video.js` 的语法检查。

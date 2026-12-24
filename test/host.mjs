@@ -8,7 +8,9 @@ import { apply, Config } from '../index.js'
 const host = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
 const sdk = name => host(`@deepseek-ai/${name}`)
 const ctx = new (sdk('cordis').Context)()
-new (sdk('dsh-system-prompt').default)(ctx, { toolOrder: ['<unlisted-tools>'] })
+const SystemPrompt = sdk('dsh-system-prompt').default
+const promptConfig = { toolOrder: ['<unlisted-tools>'] }
+new SystemPrompt(ctx, SystemPrompt.Config?.(promptConfig) ?? promptConfig)
 new (sdk('dsh-tools').default)(ctx)
 const newer = typeof ctx.tools.include === 'function'
 sdk(newer ? 'dsh-tool-registry-native' : 'dsh-tool-executor-native').apply(ctx, {})
