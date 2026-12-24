@@ -1,6 +1,6 @@
 {
   "name": "dsh-responses-media",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Send native audio, host MP4 video for OpenAI video_read, and read local media segments on demand with OpenAI Responses in DeepSeek Harness",
   "type": "module",
   "engines": {

@@ -8,7 +8,7 @@
 
 适用于 **Windows x64** 的 DSH 标准模式，使用 pi-ai 的 HTTP Responses 流式线路。插件通过 npm 安装固定版本的 FFmpeg 和 FFprobe，解码依赖约占 145 MB 磁盘空间。
 
-在 DSH 插件管理器中安装 `dsh-responses-media@0.4.0`，或从 [GitHub Releases](https://github.com/NekogamiJam/dsh-responses-media/releases/tag/v0.4.0) 下载 `dsh-responses-media-0.4.0.tgz` 后本地安装。命令行安装：`dsh plugin add dsh-responses-media@0.4.0`。插件代码采用 [MIT 许可](LICENSE)，解码器依赖及各自的许可证见[依赖清单](README.en-US.md#decoder-packages)。
+在 DSH 插件管理器中安装 `dsh-responses-media@0.4.1`，或从 [GitHub Releases](https://github.com/NekogamiJam/dsh-responses-media/releases/tag/v0.4.1) 下载 `dsh-responses-media-0.4.1.tgz` 后本地安装。命令行安装：`dsh plugin add dsh-responses-media@0.4.1`。插件代码采用 [MIT 许可](LICENSE)，解码器依赖及各自的许可证见[依赖清单](README.en-US.md#decoder-packages)。
 
 ## 使用
 

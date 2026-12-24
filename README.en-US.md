@@ -8,7 +8,7 @@ Send native audio to OpenAI Responses models in DeepSeek Harness and inspect loc
 
 Use DSH Standard mode on **Windows x64**, with pi-ai HTTP Responses streaming. The provider needs `input_audio.audio_url`; local frame extraction also needs function calling and `input_image`.
 
-Install `dsh-responses-media@0.4.0` in the DSH plugin manager, or download `dsh-responses-media-0.4.0.tgz` from [GitHub Releases](https://github.com/NekogamiJam/dsh-responses-media/releases/tag/v0.4.0) and install it locally. CLI: `dsh plugin add dsh-responses-media@0.4.0`. Installation fetches the pinned FFmpeg and FFprobe dependencies separately, using about 145 MB of disk space. The plugin code uses the [MIT license](LICENSE).
+Install `dsh-responses-media@0.4.1` in the DSH plugin manager, or download `dsh-responses-media-0.4.1.tgz` from [GitHub Releases](https://github.com/NekogamiJam/dsh-responses-media/releases/tag/v0.4.1) and install it locally. CLI: `dsh plugin add dsh-responses-media@0.4.1`. Installation fetches the pinned FFmpeg and FFprobe dependencies separately, using about 145 MB of disk space. The plugin code uses the [MIT license](LICENSE).
 
 ## Usage and access
 
