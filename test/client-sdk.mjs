@@ -12,6 +12,11 @@ const { version } = host('@deepseek-ai/dsh-tools/package.json')
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const { evaluatePluginCompatibility } = host('@deepseek-ai/dsh-app-boot')
 assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined)
+assert.equal(evaluatePluginCompatibility(manifest, {}, '0.4.0-alpha.1'), undefined)
+assert.equal(evaluatePluginCompatibility(manifest, {}, '0.4.0-alpha.2'), undefined)
+for (const unverified of ['0.2.3-alpha.1', '0.4.0-alpha.3', '0.4.0-rc.1', '0.4.0']) {
+  assert.ok(evaluatePluginCompatibility(manifest, {}, unverified), `must not allow DSH ${unverified}`)
+}
 const key = version.startsWith('0.4.') ? 'remote:settings' : 'remote.settings'
 const slot = 'settings.models.provider-card'
 const provider = { provider: 'demo' }

@@ -8,7 +8,7 @@
 
 适用于 **Windows x64** 的 DSH 标准模式，使用 pi-ai 的 HTTP Responses 流式线路。插件通过 npm 安装固定版本的 FFmpeg 和 FFprobe，解码依赖约占 145 MB 磁盘空间。
 
-在 DSH 插件管理器中安装 `dsh-responses-media@0.4.1`，或从 [GitHub Releases](https://github.com/NekogamiJam/dsh-responses-media/releases/tag/v0.4.1) 下载 `dsh-responses-media-0.4.1.tgz` 后本地安装。命令行安装：`dsh plugin add dsh-responses-media@0.4.1`。插件代码采用 [MIT 许可](LICENSE)，解码器依赖及各自的许可证见[依赖清单](README.en-US.md#decoder-packages)。
+在 DSH 插件管理器中安装 `dsh-responses-media@0.4.2`，或从 [GitHub Releases](https://github.com/NekogamiJam/dsh-responses-media/releases/tag/v0.4.2) 下载 `dsh-responses-media-0.4.2.tgz` 后本地安装。命令行安装：`dsh plugin add dsh-responses-media@0.4.2`。插件代码采用 [MIT 许可](LICENSE)，解码器依赖及各自的许可证见[依赖清单](README.en-US.md#decoder-packages)。
 
 ## 使用
 
@@ -54,7 +54,7 @@
 - 新选段优先。文件失效或预算不足时只省略对应内容，由模型按需重读、缩短区间、降低帧率或缩小画面。淘汰后的历史项不会自动重新解码或补发。
 - 托管视频引用在同一会话内按原位置重用同一 `file_id`，不重复上传；提供商侧文件过期、项目头变化或来源失效时，按原位置给出提示文本。
 
-已在 DSH `0.3.0-rc.1` 与 `0.3.0-rc.2` 的宿主 SDK 和 pi-ai 适配器上离线验证。0.4.0 的托管视频路径以模拟接口离线验证：未发起真实提供商调用，也未实测桌面端设置交互。详见[测试说明](TESTING.zh-CN.md)。
+0.4.2 已用 DSH `0.3.0-rc.5` 与 `0.4.0-alpha.2` 的 SDK 和 pi-ai 适配器离线验证，保留 `0.4.0-alpha.1` 支持；未提前放行后续 0.4 版本。未发起真实提供商调用或实测桌面设置交互。详见[测试说明](TESTING.zh-CN.md)。
 
 ## 相关项目
 

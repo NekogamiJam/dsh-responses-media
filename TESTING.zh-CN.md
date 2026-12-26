@@ -1,5 +1,11 @@
 # 测试与兼容性
 
+## 0.4.2 — DSH 0.4.0-alpha.2 适配
+
+- 在原有范围及 `0.4.0-alpha.1` 之外，仅新增精确版本 `0.4.0-alpha.2`；不预先放行后续 alpha、rc 或正式版。
+- 对照 alpha.1 → alpha.2 的升级指南与 alpha.2 SDK：设置服务仍使用 `remote:settings`，模型卡片插槽、原生工具注册、LLM 流与 `llm-pi-ai/request-headers` 事件仍可用。Workspace Files RPC、Agent 创建、计时器与会话搜索的迁移不影响插件使用的接口。保留 `remote.settings` 兼容入口，无需更改插件运行逻辑。
+- 用隔离的 npm `0.4.0-alpha.2` SDK 和 Windows x64 Desktop `0.3.0-rc.5` 自带的 SDK，在 Node `24.22.3` 下运行 `test/host.mjs`、`test/hosted-sdk.mjs`、`test/client-sdk.mjs`：验证工具启停和模型切换、消息身份、模型卡片插槽等待设置服务、清单对已验证与未验证版本的判定，以及真实 pi-ai 适配器的模拟 Files/Responses SSE 链。`npm run check` 与 64 项离线回归均通过。未安装 alpha Desktop，未实际点击设置界面，未访问真实提供商。
+
 ## 0.4.1 — DSH 0.4.0-alpha.1 适配
 
 - `engines.dsh` 保留原有 0.2/0.3 范围，只额外放行 `0.4.0-alpha.1`。后续 `0.4.0-rc.*` 仍需按实际版本复测，不预先放行。
