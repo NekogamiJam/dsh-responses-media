@@ -8,7 +8,7 @@ Send native audio to OpenAI Responses models in DeepSeek Harness and inspect loc
 
 Use DSH Standard mode on **Windows x64**, with pi-ai HTTP Responses streaming. The provider needs `input_audio.audio_url`; local frame extraction also needs function calling and `input_image`.
 
-Install `dsh-responses-media@0.4.2` in the DSH plugin manager, or download `dsh-responses-media-0.4.2.tgz` from [GitHub Releases](https://github.com/NekogamiJam/dsh-responses-media/releases/tag/v0.4.2) and install it locally. CLI: `dsh plugin add dsh-responses-media@0.4.2`. Installation fetches the pinned FFmpeg and FFprobe dependencies separately, using about 145 MB of disk space. The plugin code uses the [MIT license](LICENSE).
+Install `dsh-responses-media@0.4.3` in the DSH plugin manager, or download `dsh-responses-media-0.4.3.tgz` from [GitHub Releases](https://github.com/NekogamiJam/dsh-responses-media/releases/tag/v0.4.3) and install it locally. CLI: `dsh plugin add dsh-responses-media@0.4.3`. Installation fetches the pinned FFmpeg and FFprobe dependencies separately, using about 145 MB of disk space. The plugin code uses the [MIT license](LICENSE).
 
 ## Usage and access
 
@@ -54,7 +54,7 @@ On follow-ups, previously sent uploads and `read_media` selections can be **sent
 - New selections take priority. Unavailable or over-budget media is omitted locally with guidance to reread the path or request a shorter interval, lower frame rate or smaller frame size. Evicted history is not silently decoded or restored.
 - Hosted video references reuse the same `file_id` in place within the session instead of uploading again; when the provider-side file expires, the project headers change or the source is gone, an in-place notice replaces the reference.
 
-Version 0.4.2 was tested offline with the DSH `0.3.0-rc.5` and `0.4.0-alpha.2` SDKs and pi-ai adapters. Support for `0.4.0-alpha.1` remains in place; later 0.4 releases are not enabled in advance. No live provider or Desktop settings interaction was tested. See the [testing notes](TESTING.zh-CN.md).
+Version 0.4.3 was tested offline with the DSH `0.3.0-rc.5` and `0.4.0-rc.1` SDKs and pi-ai adapters. It retains previous compatibility and admits `>=0.4.0-rc.1 <0.5.0-0`; later 0.4 releases have not been individually verified. No live provider or Desktop settings interaction was tested. See the [testing notes](TESTING.zh-CN.md).
 
 ## Related project
 
