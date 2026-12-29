@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
       const routes = current.routes.filter(route => route.provider !== entry.provider ||
         (route.endpoint === current.endpoint && ids.has(route.model) && !changes.has(route.model)))
       for (const [model, flags] of changes) {
-        if (!current.models.some(item => item.id === model)) throw new Error('Model changed')
+        if (!ids.has(model)) throw new Error('Model changed')
         const initial = before.url === url ? before.selected.get(model) : undefined
         const latest = current.selected.get(model)
         const merged = {}

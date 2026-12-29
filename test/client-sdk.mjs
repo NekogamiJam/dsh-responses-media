@@ -12,10 +12,10 @@ const { version } = host('@deepseek-ai/dsh-tools/package.json')
 const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
 const { evaluatePluginCompatibility } = host('@deepseek-ai/dsh-app-boot')
 assert.equal(evaluatePluginCompatibility(manifest, {}, version), undefined)
-for (const supported of ['0.3.0-rc.5', '0.4.0-alpha.1', '0.4.0-alpha.2', '0.4.0-rc.1', '0.4.0-rc.2', '0.4.0', '0.4.99']) {
+for (const supported of ['0.3.0-0', '0.3.0-rc.5', '0.3.0', '0.4.0-alpha.3', '0.4.0-beta.1', '0.4.0-rc.0', '0.4.0', '0.4.99']) {
   assert.equal(evaluatePluginCompatibility(manifest, {}, supported), undefined, `must allow DSH ${supported}`)
 }
-for (const excluded of ['0.2.3-alpha.1', '0.4.0-alpha.3', '0.4.0-beta.1', '0.4.0-rc.0', '0.5.0-alpha.1', '0.5.0']) {
+for (const excluded of ['0.2.3-alpha.1', '0.2.99', '0.5.0-0', '0.5.0-alpha.1', '0.5.0']) {
   assert.ok(evaluatePluginCompatibility(manifest, {}, excluded), `must not allow DSH ${excluded}`)
 }
 const key = version.startsWith('0.4.') ? 'remote:settings' : 'remote.settings'

@@ -12,8 +12,7 @@ const SystemPrompt = sdk('dsh-system-prompt').default
 const promptConfig = { toolOrder: ['<unlisted-tools>'] }
 new SystemPrompt(ctx, SystemPrompt.Config?.(promptConfig) ?? promptConfig)
 new (sdk('dsh-tools').default)(ctx)
-const newer = typeof ctx.tools.include === 'function'
-sdk(newer ? 'dsh-tool-registry-native' : 'dsh-tool-executor-native').apply(ctx, {})
+sdk('dsh-tool-registry-native').apply(ctx, {})
 const baseURL = 'https://mock.invalid/v1'
 const profile = { api: 'openai-responses', baseURL }
 const route = { provider: 'demo', model: 'enabled', endpoint: sha(baseURL), audio: true, video: true }
@@ -26,22 +25,16 @@ function provide(key, value) {
 provide('agents', { list: () => [agent], get: id => id === agent.id ? agent : undefined })
 const llm = sdk('dsh-llm')
 const directory = [{ provider: route.provider, displayName: 'Demo', settingsNs: 'mock', settingsPath: [] }]
-if (newer) {
-  new llm.default(ctx)
-  ctx.llm.registerConfigurableProviders(directory)
-} else {
-  provide('llm', { listConfigurableProviders: () => directory })
-}
+new llm.default(ctx)
+ctx.llm.registerConfigurableProviders(directory)
 provide('settings', { configure: () => () => {}, describe: () => [{ ns: 'mock', value: profile }] })
 apply(ctx, Config({ routes: [route,
   { ...route, model: 'hosted-only', audio: false, video: false, nativeVideo: true },
   { ...route, model: 'legacy-only', audio: false },
 ] }))
 const signal = new AbortController().signal
-async function lookup() {
-  if (newer) return ctx.tools.getAll(agent).find(tool => tool.name === 'read_media')
-  const step = await ctx.tools.resolve({ agent, modelSelection: selection, signal })
-  try { return ctx.tools.get('read_media', agent, step) } finally { step.dispose() }
+function lookup() {
+  return ctx.tools.getAll(agent).find(tool => tool.name === 'read_media')
 }
 const initial = await lookup()
 assert.ok(initial, 'empty session must offer read_media')
@@ -72,7 +65,7 @@ assert.equal(await lookup(), undefined)
 profile.api = 'openai-responses'
 ctx.emit('loader/volatile-update')
 assert.ok(await lookup())
-if (newer) {
+{
   // The transport depends on immutable SDK identities before the adapter serializes them.
   const callId = 'call_demo|fc_demo'
   const messages = [

@@ -8,6 +8,7 @@ const sdkRoot = process.env.DSH_INSTALL_DIR ?? (process.resourcesPath && join(pr
 const host = createRequire(sdkRoot ? join(sdkRoot, 'package.json') : process.argv[1] ?? import.meta.url)
 const z = host('@deepseek-ai/schemastery')
 const { defineTool } = host('@deepseek-ai/dsh-tools')
+const { AgentToolRegistry } = host('@deepseek-ai/dsh-tools/pipeline')
 export const name = 'responses-media'
 export const inject = ['llm', 'tools', 'agents', 'attachments', 'settings']
 export const Config = z.object({
@@ -99,25 +100,19 @@ export function apply(ctx, config) {
     return result
   })
 
-  let registry
+  const registry = new AgentToolRegistry()
   function refresh(agent) {
     if (!agent) return
     const route = enabledRoute(agent.model.current())
     const session = sessions.get(agent.id)
     if (session && !sameRoute(session.route, route)) forget(agent.id)
-    registry?.set(agent, route ? [tool.name] : [])
+    registry.set(agent, route ? [tool.name] : [])
   }
-  if (typeof ctx.tools.include === 'function') {
-    const { AgentToolRegistry } = host('@deepseek-ai/dsh-tools/pipeline')
-    registry = new AgentToolRegistry()
-    ctx.effect(() => registry.register(tool), 'Register read_media')
-    ctx.tools.include(registry)
-    for (const agent of ctx.agents.list()) refresh(agent)
-    ctx.on('agent/created', ({ agent }) => { refresh(agent) }, { global: true })
-    ctx.on('agent/inbox/claimed', ({ agent }) => { refresh(agent) }, { global: true })
-  } else {
-    ctx.tools.register(tool, { when: ({ agent, modelSelection }) => !!agent && !!enabledRoute(modelSelection) })
-  }
+  ctx.effect(() => registry.register(tool), 'Register read_media')
+  ctx.tools.include(registry)
+  for (const agent of ctx.agents.list()) refresh(agent)
+  ctx.on('agent/created', ({ agent }) => { refresh(agent) }, { global: true })
+  ctx.on('agent/inbox/claimed', ({ agent }) => { refresh(agent) }, { global: true })
   ctx.on('session/event', (session, event) => {
     if (event.surfaceOp && event.surfaceOp !== 'append') {
       const media = sessions.get(session.id)
